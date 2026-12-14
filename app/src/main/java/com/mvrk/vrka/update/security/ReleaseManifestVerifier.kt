@@ -216,8 +216,8 @@ class ReleaseManifestVerifier(
         val PINNED_RELEASE_KEY_ID = 0xD519380BEBA1B9F7UL.toLong()
         const val PINNED_RELEASE_KEY_FINGERPRINT = "71165A658B3A8612AC2568C6D519380BEBA1B9F7"
         const val EXPECTED_CERT_SHA256 = "9BEFDBF4FB00ACEDB72F866CE4016944C95EA99448E205768383B310CA11E1FA"
-        const val EXPECTED_REPO_OWNER = "al3nkboot"
-        const val EXPECTED_REPO_NAME = "mi5g-dl"
+        const val EXPECTED_REPO_OWNER = "MaverickRox"
+        const val EXPECTED_REPO_NAME = "VRKA-Android"
 
         private const val MAX_CLOCK_SKEW_MS = 60 * 60 * 1000L // 1 hour
         private val SHA256_HEX_PATTERN = Regex("^[a-f0-9]{64}$")

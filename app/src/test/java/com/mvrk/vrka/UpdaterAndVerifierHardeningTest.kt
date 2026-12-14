@@ -333,7 +333,7 @@ class UpdaterAndVerifierHardeningTest {
                 {
                   "schema": "https://vrka.org/schema/release-manifest/v1.json",
                   "schema_version": 1,
-                  "repository": {"owner": "al3nkboot", "name": "mi5g-dl"},
+                  "repository": {"owner": "MaverickRox", "name": "VRKA-Android"},
                   "release_tag": "$tag",
                   "application_id": "com.mvrk.vrka",
                   "version_name": "$ver",

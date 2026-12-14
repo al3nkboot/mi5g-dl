@@ -202,8 +202,8 @@ class AppUpdateManagerSecurityTest {
               "metadata_revision": $metadataRevision,
               "channel": "stable",
               "repository": {
-                "owner": "al3nkboot",
-                "name": "mi5g-dl"
+                "owner": "MaverickRox",
+                "name": "VRKA-Android"
               },
               "release_tag": "$tag",
               "application_id": "com.mvrk.vrka",
