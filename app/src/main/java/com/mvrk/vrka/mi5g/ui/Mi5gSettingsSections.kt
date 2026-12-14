@@ -1,5 +1,7 @@
 package com.mvrk.vrka.mi5g.ui
 
+import com.mvrk.vrka.R
+import androidx.compose.ui.res.stringResource
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,7 +69,8 @@ private fun Small(text: String, color: Color = VrkaTokens.TextSecondary, mono: B
     modifier = modifier,
 )
 
-private fun ago(t: Long): String = if (t <= 0) "never" else DateUtils.getRelativeTimeSpanString(t).toString()
+@Composable
+private fun ago(t: Long): String = if (t <= 0) stringResource(R.string.mi5g_never) else DateUtils.getRelativeTimeSpanString(t).toString()
 
 // ------------------------------------------------------------------------------------------ share
 
@@ -76,13 +79,13 @@ fun ShareSettingsSection(settings: AppSettings, repository: SettingsRepository) 
     val scope = rememberCoroutineScope()
     VrkaSectionContainer(shape = RoundedCornerShape(16.dp)) {
         VrkaSettingRow(
-            title = "Skip share sheet",
-            subtitle = "Links shared to Mi5G Dl download instantly with your default Video/Audio settings.",
+            title = stringResource(R.string.mi5g_skip_share_sheet),
+            subtitle = stringResource(R.string.mi5g_skip_share_sheet_desc),
         ) { Mi5gSwitch(settings.shareSkipSheet) { scope.launch { repository.setShareSkipSheet(it) } } }
         VrkaDivider()
         VrkaSettingRow(
-            title = "Precise trim by default",
-            subtitle = "Re-encode at cut points (frame-accurate, slower) when trimming.",
+            title = stringResource(R.string.mi5g_precise_trim_default),
+            subtitle = stringResource(R.string.mi5g_precise_trim_default_desc),
         ) { Mi5gSwitch(settings.trimPreciseDefault) { scope.launch { repository.setTrimPreciseDefault(it) } } }
     }
 }
@@ -133,12 +136,12 @@ fun UpdateSectionContent(
     var showAdvanced by remember { mutableStateOf(initialShowAdvanced || state.hasToken) }
     VrkaSectionContainer(shape = RoundedCornerShape(16.dp)) {
         VrkaSettingRow(
-            title = "Check for updates",
-            subtitle = "Source: github.com/${UpdateRules.REPO} · installed ${state.installedVersionName.ifBlank { "?" }} (code ${state.installedVersionCode}) · last check ${ago(state.lastCheckAt)}",
+            title = stringResource(R.string.mi5g_check_updates),
+            subtitle = stringResource(R.string.mi5g_update_source, UpdateRules.REPO, state.installedVersionName.ifBlank { "?" }, state.installedVersionCode, ago(state.lastCheckAt)),
             isSubtitleMono = true,
         ) {
             VrkaOutlinedButton(
-                text = if (state.checking) "Checking…" else "Check",
+                text = if (state.checking) stringResource(R.string.mi5g_checking) else stringResource(R.string.mi5g_check),
                 onClick = onCheck,
                 enabled = !state.checking && state.rateLimitedUntil <= System.currentTimeMillis(),
                 height = 32.dp,
@@ -159,24 +162,24 @@ fun UpdateSectionContent(
                 }
                 Spacer(Modifier.height(8.dp))
                 when (val d = state.download) {
-                    UpdateDownload.Idle -> VrkaOutlinedButton(text = "Download & install", onClick = onDownload, height = 34.dp, borderColor = VrkaTokens.Accent)
+                    UpdateDownload.Idle -> VrkaOutlinedButton(text = stringResource(R.string.mi5g_download_install), onClick = onDownload, height = 34.dp, borderColor = VrkaTokens.Accent)
                     is UpdateDownload.Running -> {
                         val p = if (d.total > 0) d.downloaded.toFloat() / d.total else 0f
                         LinearProgressIndicator(progress = { p }, color = VrkaTokens.Accent, trackColor = VrkaTokens.SurfaceInset, modifier = Modifier.fillMaxWidth())
                         Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                             Small("${UpdateRules.formatSize(d.downloaded)} / ${UpdateRules.formatSize(d.total)}", mono = true)
-                            VrkaTextButton(text = "Cancel", onClick = onCancel)
+                            VrkaTextButton(text = stringResource(R.string.mi5g_cancel), onClick = onCancel)
                         }
                     }
                     is UpdateDownload.Ready -> {
-                        Small("Downloaded and verified: same package, newer versionCode, signing certificate matches this app.", color = VrkaTokens.AccentLight)
+                        Small(stringResource(R.string.mi5g_downloaded_verified), color = VrkaTokens.AccentLight)
                         Spacer(Modifier.height(6.dp))
-                        VrkaOutlinedButton(text = "Install", onClick = { onInstall(d.file) }, height = 34.dp, borderColor = VrkaTokens.Accent)
+                        VrkaOutlinedButton(text = stringResource(R.string.mi5g_install), onClick = { onInstall(d.file) }, height = 34.dp, borderColor = VrkaTokens.Accent)
                     }
                     is UpdateDownload.Failed -> {
                         Small(d.message, color = VrkaTokens.Error)
                         Spacer(Modifier.height(6.dp))
-                        VrkaOutlinedButton(text = "Retry download", onClick = onDownload, height = 34.dp)
+                        VrkaOutlinedButton(text = stringResource(R.string.mi5g_retry_download), onClick = onDownload, height = 34.dp)
                     }
                 }
                 installMessage?.let { Small(it, color = VrkaTokens.AccentLight, modifier = Modifier.padding(top = 6.dp)) }
@@ -184,35 +187,35 @@ fun UpdateSectionContent(
         }
         VrkaDivider()
         VrkaSettingRow(
-            title = "Daily background check",
-            subtitle = "Checks once a day (when online) and shows a notification if a new version is out. No token or sign-in needed.",
+            title = stringResource(R.string.mi5g_daily_check),
+            subtitle = stringResource(R.string.mi5g_daily_check_desc),
         ) { Mi5gSwitch(dailyCheck, onDailyCheck) }
         VrkaDivider()
         VrkaTextButton(
-            text = if (showAdvanced) "Advanced: GitHub token (optional) ▲" else "Advanced: GitHub token (optional) ▼",
+            text = stringResource(R.string.mi5g_advanced_token) + if (showAdvanced) " ▲" else " ▼",
             onClick = { showAdvanced = !showAdvanced },
             color = VrkaTokens.TextSecondary,
             modifier = Modifier.padding(vertical = 4.dp),
         )
         if (showAdvanced) {
-            Small(TOKEN_WHY, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp))
+            Small(stringResource(R.string.mi5g_token_why, UpdateRules.REPO, UpdateRules.UNAUTHENTICATED_LIMIT_PER_HOUR), modifier = Modifier.padding(start = 6.dp, bottom = 4.dp))
             VrkaSettingRow(
-                title = "GitHub token",
-                subtitle = if (state.hasToken) "Saved, encrypted with Android Keystore (${state.tokenHint ?: "…"}). Sent only to api.github.com."
-                else "Not set. Not needed while the repository is public.",
+                title = stringResource(R.string.mi5g_github_token),
+                subtitle = if (state.hasToken) stringResource(R.string.mi5g_token_saved, state.tokenHint ?: "…")
+                else stringResource(R.string.mi5g_token_not_set),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (state.hasToken) VrkaTextButton(text = "Remove", onClick = onClearToken)
-                    VrkaOutlinedButton(text = if (state.hasToken) "Replace" else "Add token", onClick = { showTokenDialog = true }, height = 32.dp)
+                    if (state.hasToken) VrkaTextButton(text = stringResource(R.string.mi5g_remove), onClick = onClearToken)
+                    VrkaOutlinedButton(text = if (state.hasToken) stringResource(R.string.mi5g_replace) else stringResource(R.string.mi5g_add_token), onClick = { showTokenDialog = true }, height = 32.dp)
                 }
             }
             VrkaTextButton(
-                text = if (showHelp) "Hide: how to create the token ▲" else "How to create the token ▼",
+                text = (if (showHelp) stringResource(R.string.mi5g_token_how_hide) else stringResource(R.string.mi5g_token_how)) + if (showHelp) " ▲" else " ▼",
                 onClick = { showHelp = !showHelp },
                 color = VrkaTokens.AccentLight,
             )
             if (showHelp) {
-                Small(TOKEN_HELP, modifier = Modifier.padding(start = 6.dp, bottom = 8.dp))
+                Small(stringResource(R.string.mi5g_token_help), modifier = Modifier.padding(start = 6.dp, bottom = 8.dp))
             }
         }
     }
@@ -220,10 +223,10 @@ fun UpdateSectionContent(
         var token by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showTokenDialog = false },
-            title = { Text("GitHub token") },
+            title = { Text(stringResource(R.string.mi5g_github_token)) },
             text = {
                 Column {
-                    Small("Optional. Fine-grained token with read-only Contents access to ${UpdateRules.REPO}. Stored encrypted on this phone only; never synced.")
+                    Small(stringResource(R.string.mi5g_token_dialog_desc, UpdateRules.REPO))
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = token,
@@ -236,23 +239,16 @@ fun UpdateSectionContent(
                 }
             },
             confirmButton = {
-                VrkaTextButton(text = "Save", enabled = token.length >= 20, color = VrkaTokens.Accent, onClick = {
+                VrkaTextButton(text = stringResource(R.string.mi5g_save), enabled = token.length >= 20, color = VrkaTokens.Accent, onClick = {
                     onSaveToken(token); showTokenDialog = false
                 })
             },
-            dismissButton = { VrkaTextButton(text = "Cancel", onClick = { showTokenDialog = false }) },
+            dismissButton = { VrkaTextButton(text = stringResource(R.string.mi5g_cancel), onClick = { showTokenDialog = false }) },
         )
     }
 }
 
-val TOKEN_WHY = """Updates work without a token: ${UpdateRules.REPO} is public. A token is only needed if the repository is made private, or to avoid GitHub's limit of ${UpdateRules.UNAUTHENTICATED_LIMIT_PER_HOUR} unauthenticated requests per hour (shared by your network). One check uses one request."""
 
-const val TOKEN_HELP = """1. On GitHub (signed in as al3nkboot): Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.
-2. Name: "Mi5G Dl updater"; Expiration: e.g. 1 year.
-3. Resource owner: al3nkboot. Repository access: "Only select repositories" → al3nkboot/mi5g-dl.
-4. Permissions → Repository permissions → Contents: Read-only (Metadata: Read-only is added automatically). Nothing else.
-5. Generate, copy the token (starts with github_pat_) and paste it here. Repeat on each phone.
-The token can only read this one repository. If it expires, checks show "401": create a new one or remove it (updates keep working without a token while the repo is public)."""
 
 // ------------------------------------------------------------------------------------------ sync
 
@@ -294,42 +290,41 @@ fun SyncSectionContent(
 ) {
     VrkaSectionContainer(shape = RoundedCornerShape(16.dp)) {
         Small(
-            "Keep settings and download history in one JSON file on Google Drive (or any storage). " +
-                "Pick the same file on both phones. No sign-in; the GitHub token, browser data and download folder are never synced.",
+            stringResource(R.string.mi5g_sync_desc),
             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
         )
         if (config.fileUri == null) {
             Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VrkaOutlinedButton(text = "Create file on Drive", onClick = onCreate, height = 34.dp, borderColor = VrkaTokens.Accent)
-                VrkaOutlinedButton(text = "Pick file", onClick = onPick, height = 34.dp)
+                VrkaOutlinedButton(text = stringResource(R.string.mi5g_sync_create_drive), onClick = onCreate, height = 34.dp, borderColor = VrkaTokens.Accent)
+                VrkaOutlinedButton(text = stringResource(R.string.mi5g_sync_pick_file), onClick = onPick, height = 34.dp)
             }
-            Small("Tip: in the file picker choose Google Drive from the side menu.", color = VrkaTokens.TextTertiary, modifier = Modifier.padding(bottom = 8.dp))
+            Small(stringResource(R.string.mi5g_sync_tip), color = VrkaTokens.TextTertiary, modifier = Modifier.padding(bottom = 8.dp))
         } else {
             VrkaSettingRow(
-                title = config.fileLabel ?: "Sync file",
-                subtitle = "File ID: ${config.fileId ?: "assigned on first sync"}\nThis device: ${config.deviceName}" +
-                    (if (config.otherDevices.isNotEmpty()) "\nAlso syncing: ${config.otherDevices.joinToString()}" else ""),
+                title = config.fileLabel ?: stringResource(R.string.mi5g_sync_file),
+                subtitle = stringResource(R.string.mi5g_sync_file_info, config.fileId ?: stringResource(R.string.mi5g_sync_assigned_first), config.deviceName) +
+                    (if (config.otherDevices.isNotEmpty()) stringResource(R.string.mi5g_sync_also, config.otherDevices.joinToString()) else ""),
                 isSubtitleMono = true,
             ) {
-                VrkaOutlinedButton(text = if (running) "Syncing…" else "Sync now", onClick = onSyncNow, enabled = !running, height = 32.dp)
+                VrkaOutlinedButton(text = if (running) stringResource(R.string.mi5g_syncing) else stringResource(R.string.mi5g_sync_now), onClick = onSyncNow, enabled = !running, height = 32.dp)
             }
             Small(
-                "Last sync: ${ago(config.lastSyncAt)}" + (config.lastMessage?.let { " · $it" } ?: ""),
+                stringResource(R.string.mi5g_last_sync, ago(config.lastSyncAt)) + (config.lastMessage?.let { " · $it" } ?: ""),
                 color = if (config.lastOk) VrkaTokens.TextSecondary else VrkaTokens.Error,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
             VrkaDivider()
-            VrkaSettingRow(title = "Sync when the app opens", subtitle = null) { Mi5gSwitch(config.autoOnOpen, onAutoOnOpen) }
-            Text("Background sync", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = VrkaTokens.TextPrimary)
+            VrkaSettingRow(title = stringResource(R.string.mi5g_sync_on_open), subtitle = null) { Mi5gSwitch(config.autoOnOpen, onAutoOnOpen) }
+            Text(stringResource(R.string.mi5g_background_sync), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = VrkaTokens.TextPrimary)
             Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "Off", 6 to "6 h", 12 to "12 h", 24 to "24 h").forEach { (h, label) ->
+                listOf(0 to stringResource(R.string.mi5g_off), 6 to "6 h", 12 to "12 h", 24 to "24 h").forEach { (h, label) ->
                     VrkaChip(selected = config.intervalHours == h, onClick = { onInterval(h) }, label = label)
                 }
             }
             VrkaDivider()
             Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VrkaTextButton(text = "Change file", onClick = onPick)
-                VrkaTextButton(text = "Disconnect", onClick = onDisconnect, color = VrkaTokens.Error)
+                VrkaTextButton(text = stringResource(R.string.mi5g_change_file), onClick = onPick)
+                VrkaTextButton(text = stringResource(R.string.mi5g_disconnect), onClick = onDisconnect, color = VrkaTokens.Error)
             }
         }
     }
@@ -359,19 +354,18 @@ fun YouTubeAccountSectionContent(
 ) {
     VrkaSectionContainer(shape = RoundedCornerShape(16.dp)) {
         VrkaSettingRow(
-            title = if (state.signedIn) "Signed in to YouTube" else "Not signed in",
-            subtitle = if (state.signedIn) "${state.cookieCount} cookies saved ${ago(state.savedAt)} · used only for YouTube links"
-            else "Optional. Helps when YouTube asks to \"confirm you're not a bot\" or for age-restricted / members videos.",
+            title = if (state.signedIn) stringResource(R.string.mi5g_youtube_signed_in) else stringResource(R.string.mi5g_youtube_not_signed_in),
+            subtitle = if (state.signedIn) stringResource(R.string.mi5g_youtube_cookies_saved, state.cookieCount, ago(state.savedAt))
+            else stringResource(R.string.mi5g_youtube_optional),
         ) {
-            if (state.signedIn) VrkaTextButton(text = "Sign out", onClick = onSignOut, color = VrkaTokens.Error)
-            else VrkaOutlinedButton(text = "Sign in…", onClick = onSignIn, height = 32.dp, borderColor = VrkaTokens.Accent)
+            if (state.signedIn) VrkaTextButton(text = stringResource(R.string.mi5g_sign_out), onClick = onSignOut, color = VrkaTokens.Error)
+            else VrkaOutlinedButton(text = stringResource(R.string.mi5g_sign_in), onClick = onSignIn, height = 32.dp, borderColor = VrkaTokens.Accent)
         }
         state.message?.let { Small(it, color = if (state.isError) VrkaTokens.Error else VrkaTokens.AccentLight, modifier = Modifier.padding(bottom = 6.dp)) }
         if (state.signedIn) {
-            VrkaTextButton(text = "Sign in again (refresh cookies)", onClick = onSignIn, color = VrkaTokens.AccentLight)
+            VrkaTextButton(text = stringResource(R.string.mi5g_sign_in_again), onClick = onSignIn, color = VrkaTokens.AccentLight)
         }
-        Small(YOUTUBE_ACCOUNT_HELP, color = VrkaTokens.TextTertiary, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+        Small(stringResource(R.string.mi5g_youtube_help), color = VrkaTokens.TextTertiary, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
     }
 }
 
-const val YOUTUBE_ACCOUNT_HELP = "Sign-in opens Google in Mi5G Dl's private built-in browser. Afterwards only youtube.com/google.com cookies are saved, in app-private storage on this phone: never synced, never logged, never sent anywhere except YouTube by yt-dlp. Google may block sign-in in embedded browsers (\"This browser or app may not be secure\"); downloads still work without it. Signing in does not always beat the bot check, which mostly depends on your network. Sign out deletes the cookies."

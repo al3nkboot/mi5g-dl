@@ -1,5 +1,7 @@
 package com.mvrk.vrka.mi5g.youtube
 
+import com.mvrk.vrka.R
+import androidx.compose.ui.res.stringResource
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -50,7 +52,7 @@ class YouTubeSignInActivity : ComponentActivity() {
     private var canGoBack = false
     private var pageStop: CompletableDeferred<Boolean>? = null
 
-    private var status by mutableStateOf("Loading Google sign-in…")
+    private var status by mutableStateOf("")
     private var isError by mutableStateOf(false)
     private var loadProgress by mutableStateOf(0)
     private var busy by mutableStateOf(false)
@@ -58,6 +60,7 @@ class YouTubeSignInActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        status = getString(R.string.mi5g_signin_loading)
         val manager = YouTubeAccountManager.get(this)
         val runtime = GeckoRuntimeManager.getInstance(this).runtime
         val s = GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(true).useTrackingProtection(false).build())
@@ -66,12 +69,12 @@ class YouTubeSignInActivity : ComponentActivity() {
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 host = runCatching { android.net.Uri.parse(url).host }.getOrNull().orEmpty()
                 if (!busy && (host.endsWith("youtube.com"))) {
-                    status = "If you can see your YouTube avatar, tap Done."
+                    status = getString(R.string.mi5g_signin_avatar_hint)
                     isError = false
                 }
             }
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): org.mozilla.geckoview.GeckoResult<String>? {
-                status = "The page could not be loaded (error ${error.code}). Check the connection and try again."
+                status = getString(R.string.mi5g_signin_load_error, error.code)
                 isError = true
                 return null
             }
@@ -98,15 +101,14 @@ class YouTubeSignInActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("YouTube sign-in", color = VrkaTokens.TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(R.string.mi5g_youtube_signin_title), color = VrkaTokens.TextPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                VrkaTextButton(text = "Cancel", onClick = { finish() })
-                                VrkaOutlinedButton(text = if (busy) "Saving…" else "Done", enabled = !busy, onClick = { finishSignIn(manager) }, height = 32.dp, borderColor = VrkaTokens.Accent)
+                                VrkaTextButton(text = stringResource(R.string.mi5g_cancel), onClick = { finish() })
+                                VrkaOutlinedButton(text = if (busy) stringResource(R.string.mi5g_saving) else stringResource(R.string.mi5g_done), enabled = !busy, onClick = { finishSignIn(manager) }, height = 32.dp, borderColor = VrkaTokens.Accent)
                             }
                         }
                         Text(
-                            "Optional. Sign in with your Google account, then tap Done. Only youtube.com/google.com cookies are saved, on this phone only, and used only for YouTube links. " +
-                                "Google sometimes blocks sign-in inside apps (\"This browser or app may not be secure\") — if so, just cancel: downloads keep working without it.",
+                            stringResource(R.string.mi5g_signin_desc),
                             color = VrkaTokens.TextSecondary, fontSize = 11.sp, lineHeight = 14.sp,
                         )
                         Text(status, color = if (isError) VrkaTokens.Error else VrkaTokens.AccentLight, fontSize = 12.sp)
@@ -124,7 +126,7 @@ class YouTubeSignInActivity : ComponentActivity() {
         val s = session ?: return
         busy = true
         isError = false
-        status = "Saving your YouTube session…"
+        status = getString(R.string.mi5g_signin_saving_session)
         lifecycleScope.launch {
             // yt-dlp wiki: open youtube.com/robots.txt in the signed-in private window before exporting.
             pageStop = CompletableDeferred()
@@ -137,7 +139,7 @@ class YouTubeSignInActivity : ComponentActivity() {
                 setResult(RESULT_OK)
                 finish()
             }.onFailure {
-                status = it.message ?: "Sign-in could not be saved."
+                status = it.message ?: getString(R.string.mi5g_signin_save_failed)
                 isError = true
                 s.loadUri("https://m.youtube.com/")
             }

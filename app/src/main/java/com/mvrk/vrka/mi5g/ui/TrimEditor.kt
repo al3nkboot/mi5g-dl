@@ -1,5 +1,7 @@
 package com.mvrk.vrka.mi5g.ui
 
+import com.mvrk.vrka.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,7 +51,7 @@ fun TrimEditor(
             OutlinedTextField(
                 value = start,
                 onValueChange = { onStartChange(it.filter { c -> c.isDigit() || c == ':' || c == '.' }.take(12)) },
-                label = { Text("Start") },
+                label = { Text(stringResource(R.string.mi5g_trim_start)) },
                 placeholder = { Text("0:00") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -58,7 +60,7 @@ fun TrimEditor(
             OutlinedTextField(
                 value = end,
                 onValueChange = { onEndChange(it.filter { c -> c.isDigit() || c == ':' || c == '.' }.take(12)) },
-                label = { Text("End") },
+                label = { Text(stringResource(R.string.mi5g_trim_end)) },
                 placeholder = { Text(durationSeconds?.let(TrimSpec::format) ?: "end") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -91,7 +93,7 @@ fun TrimEditor(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("0:00", fontFamily = VrkaMonoFamily, fontSize = 11.sp, color = VrkaTokens.TextTertiary)
                 Text(
-                    "Selected ${TrimSpec.format((e - s).toDouble().coerceAtLeast(0.0))}",
+                    stringResource(R.string.mi5g_trim_selected, TrimSpec.format((e - s).toDouble().coerceAtLeast(0.0))),
                     fontFamily = VrkaMonoFamily, fontSize = 11.sp, color = VrkaTokens.AccentLight,
                 )
                 Text(TrimSpec.format(durationSeconds), fontFamily = VrkaMonoFamily, fontSize = 11.sp, color = VrkaTokens.TextTertiary)
@@ -103,13 +105,13 @@ fun TrimEditor(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    probeMessage ?: "Fetch the length to use a range slider.",
+                    probeMessage ?: stringResource(R.string.mi5g_trim_fetch_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = VrkaTokens.TextSecondary,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
                 VrkaOutlinedButton(
-                    text = if (probing) "Fetching…" else "Get length",
+                    text = if (probing) stringResource(R.string.mi5g_trim_fetching) else stringResource(R.string.mi5g_trim_get_length),
                     onClick = onProbe,
                     enabled = !probing,
                     height = 32.dp,
@@ -121,9 +123,9 @@ fun TrimEditor(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Precise cut", style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.mi5g_precise_cut), style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "Re-encodes at the cut points (frame-accurate, slower). Off = fast keyframe cut.",
+                    stringResource(R.string.mi5g_precise_cut_desc),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = VrkaTokens.TextTertiary,
                 )

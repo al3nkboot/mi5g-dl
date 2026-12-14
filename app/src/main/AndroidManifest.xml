@@ -48,7 +48,7 @@
             android:name=".mi5g.youtube.YouTubeSignInActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:label="YouTube sign-in"
+            android:label="@string/mi5g_youtube_signin_title"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />
 

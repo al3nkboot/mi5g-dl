@@ -1,5 +1,6 @@
 package com.mvrk.vrka.mi5g.share
 
+import androidx.compose.ui.res.stringResource
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -63,7 +64,7 @@ class ShareActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val url = extract(intent)
         if (url == null) {
-            Toast.makeText(this, "Mi5G Dl: no link found in the shared text", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.mi5g_share_no_link, Toast.LENGTH_LONG).show()
             finish()
             return
         }
@@ -116,7 +117,7 @@ class ShareActivity : ComponentActivity() {
                 // Start the foreground download service while this activity is still visible
                 // (Android forbids starting it from the background once we return to the source app).
                 runCatching { com.mvrk.vrka.DownloadService.start(this) }
-                Toast.makeText(this, "Mi5G Dl: download queued", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.mi5g_share_queued, Toast.LENGTH_SHORT).show()
             }
             .onFailure { Toast.makeText(this, "Mi5G Dl: ${it.message}", Toast.LENGTH_LONG).show() }
         // Return to the app the link was shared from.
@@ -193,6 +194,9 @@ fun ShareSheetContent(
     var probing by remember { mutableStateOf(false) }
     var probeMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val fetchingMetadata = stringResource(R.string.mi5g_fetching_metadata)
+    val metadataFailed = stringResource(R.string.mi5g_metadata_failed)
+    val lengthUnknown = stringResource(R.string.mi5g_length_unknown)
     val trimValidation = TrimSpec.validate(start, end, duration)
 
     Column(
@@ -225,27 +229,27 @@ fun ShareSheetContent(
             VrkaChip(
                 selected = mode == MediaMode.VIDEO,
                 onClick = { mode = MediaMode.VIDEO },
-                label = "Video · ${settings.defaultQuality.label}",
+                label = stringResource(R.string.mi5g_share_video, settings.defaultQuality.label),
             )
             VrkaChip(
                 selected = mode == MediaMode.AUDIO,
                 onClick = { mode = MediaMode.AUDIO },
-                label = "Audio · " + when (settings.defaultAudioFormat) {
+                label = stringResource(R.string.mi5g_share_audio, when (settings.defaultAudioFormat) {
                     AudioFormat.MP3 -> "MP3 ${settings.defaultMp3Bitrate}k"
                     AudioFormat.OPUS -> "Opus"
                     AudioFormat.WAV -> "WAV"
-                },
+                }),
             )
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             VrkaOutlinedButton(
-                text = if (trimOpen) "✂ Trim ▲" else "✂ Trim ▼",
+                text = "✂ " + stringResource(R.string.mi5g_trim) + if (trimOpen) " ▲" else " ▼",
                 onClick = { trimOpen = !trimOpen },
                 height = 34.dp,
                 borderColor = if (trimValidation is TrimSpec.Validation.Ok) VrkaTokens.Accent else VrkaTokens.BorderSubtle,
             )
-            VrkaOutlinedButton(text = "Advanced…", onClick = onAdvanced, height = 34.dp)
+            VrkaOutlinedButton(text = stringResource(R.string.mi5g_advanced), onClick = onAdvanced, height = 34.dp)
         }
         if (trimOpen) {
             Spacer(Modifier.height(8.dp))
@@ -256,15 +260,15 @@ fun ShareSheetContent(
                 onProbe = onProbe?.let { probe ->
                     {
                         probing = true
-                        probeMessage = "Fetching metadata…"
+                        probeMessage = fetchingMetadata
                         scope.launch {
                             val r = probe(url)
                             probing = false
                             duration = r?.durationSeconds
                             if (!r?.title.isNullOrBlank()) title = r?.title
                             probeMessage = when {
-                                r == null -> "Couldn't read metadata; type the times manually."
-                                r.durationSeconds == null -> "Length unknown; type the times manually."
+                                r == null -> metadataFailed
+                                r.durationSeconds == null -> lengthUnknown
                                 else -> null
                             }
                         }
@@ -274,13 +278,13 @@ fun ShareSheetContent(
         }
         Spacer(Modifier.height(16.dp))
         VrkaPrimaryButton(
-            text = "Download",
+            text = stringResource(R.string.mi5g_download),
             iconRes = R.drawable.ic_download,
             enabled = trimValidation !is TrimSpec.Validation.Invalid,
             onClick = { onDownload(ShareActivity.buildRequest(url, settings, mode, start, end, precise)) },
         )
         Text(
-            "Saved to Download/Mi5G Dl (or your chosen folder). You can skip this sheet in Settings.",
+            stringResource(R.string.mi5g_share_saved_hint),
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
             color = VrkaTokens.TextTertiary,
             modifier = Modifier.padding(top = 8.dp),
