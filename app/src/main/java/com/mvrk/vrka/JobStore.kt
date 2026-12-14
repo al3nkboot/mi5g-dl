@@ -519,8 +519,8 @@ internal class JobStore(
                     .put("destinationTreeUri", request.destinationTreeUri)
                     .put("playlistGroupId", request.playlistGroupId)
                     .put("playlistGroup", request.playlistGroupId) // Mi5G 1.2.x field name
-                    .put("playlistFolder", request.playlistFolder),
-                    .put("playlistTitle", request.playlistTitle),
+                    .put("playlistFolder", request.playlistFolder)
+                    .put("playlistTitle", request.playlistTitle)
             )
             .put("syncedFrom", job.syncedFrom)
     }

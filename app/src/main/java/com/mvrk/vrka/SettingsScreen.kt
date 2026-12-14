@@ -610,13 +610,13 @@ private fun SettingsCategorySubPage(
             },
             SubPageGroupSlot(key = "mi5g_share_group", settingIds = emptySet()) {
                 Column {
-                    com.mvrk.vrka.settings.SettingsSectionLabel(stringResource(R.string.mi5g_heading_share))
+                    SettingsSectionLabel(stringResource(R.string.mi5g_heading_share))
                     ShareSettingsSection(settings, repository)
                 }
             },
             SubPageGroupSlot(key = "mi5g_youtube_group", settingIds = emptySet()) {
                 Column {
-                    com.mvrk.vrka.settings.SettingsSectionLabel(stringResource(R.string.mi5g_heading_youtube))
+                    SettingsSectionLabel(stringResource(R.string.mi5g_heading_youtube))
                     YouTubeAccountSection()
                 }
             },
@@ -668,7 +668,7 @@ private fun SettingsCategorySubPage(
             },
             SubPageGroupSlot(key = "mi5g_sync_group", settingIds = emptySet()) {
                 Column {
-                    com.mvrk.vrka.settings.SettingsSectionLabel(stringResource(R.string.mi5g_heading_sync))
+                    SettingsSectionLabel(stringResource(R.string.mi5g_heading_sync))
                     SyncSection()
                 }
             },
@@ -732,7 +732,7 @@ private fun SettingsCategorySubPage(
             },
             SubPageGroupSlot(key = "mi5g_updates_group", settingIds = emptySet()) {
                 Column {
-                    com.mvrk.vrka.settings.SettingsSectionLabel(stringResource(R.string.mi5g_heading_updates))
+                    SettingsSectionLabel(stringResource(R.string.mi5g_heading_updates))
                     UpdateSection(settings, repository)
                 }
             },

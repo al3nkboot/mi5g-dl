@@ -87,13 +87,10 @@ class MainActivity : ComponentActivity() {
         if (decision.restoreReadyUpdate) {
             downloads.appUpdateManager.restoreReadyUpdateFlow()
         }
-        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true) {
             openSettingsRequests.value = System.currentTimeMillis()
             intent.removeExtra(EXTRA_OPEN_SETTINGS)
         }
-        if (intent.getBooleanExtra(EXTRA_OPEN_QUEUE, false)) {
-            openQueueRequests.value = System.currentTimeMillis()
-            intent.removeExtra(EXTRA_OPEN_QUEUE)
         if (decision.fallbackJobId != null) {
             downloads.showFallbackView(decision.fallbackJobId)
         }

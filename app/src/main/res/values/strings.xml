@@ -660,7 +660,7 @@ Are you sure you want to enable concurrent downloads?</string>
     <string name="mi5g_token_how">How to create the token</string>
     <string name="mi5g_token_dialog_desc">Optional. Fine-grained token with read-only Contents access to %1$s. Stored encrypted on this phone only; never synced.</string>
     <string name="mi5g_save">Save</string>
-    <string name="mi5g_token_why">Updates work without a token: %1$s is public. A token is only needed if the repository is made private, or to avoid GitHub's limit of %2$d unauthenticated requests per hour (shared by your network). One check uses one request.</string>
+    <string name="mi5g_token_why">Updates work without a token: %1$s is public. A token is only needed if the repository is made private, or to avoid GitHub\'s limit of %2$d unauthenticated requests per hour (shared by your network). One check uses one request.</string>
     <string name="mi5g_token_help">1. On GitHub (signed in as al3nkboot): Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.\n2. Name: "Mi5G Dl updater"; Expiration: e.g. 1 year.\n3. Resource owner: al3nkboot. Repository access: "Only select repositories" → al3nkboot/mi5g-dl.\n4. Permissions → Repository permissions → Contents: Read-only (Metadata: Read-only is added automatically). Nothing else.\n5. Generate, copy the token (starts with github_pat_) and paste it here. Repeat on each phone.\nThe token can only read this one repository. If it expires, checks show "401": create a new one or remove it (updates keep working without a token while the repo is public).</string>
     <string name="mi5g_sync_desc">Keep settings and download history in one JSON file on Google Drive (or any storage). Pick the same file on both phones. No sign-in; the GitHub token, browser data and download folder are never synced.</string>
     <string name="mi5g_sync_create_drive">Create file on Drive</string>
@@ -682,11 +682,11 @@ Are you sure you want to enable concurrent downloads?</string>
     <string name="mi5g_youtube_signed_in">Signed in to YouTube</string>
     <string name="mi5g_youtube_not_signed_in">Not signed in</string>
     <string name="mi5g_youtube_cookies_saved">%1$d cookies saved %2$s · used only for YouTube links</string>
-    <string name="mi5g_youtube_optional">Optional. Helps when YouTube asks to "confirm you're not a bot" or for age-restricted / members videos.</string>
+    <string name="mi5g_youtube_optional">Optional. Helps when YouTube asks to "confirm you\'re not a bot" or for age-restricted / members videos.</string>
     <string name="mi5g_sign_out">Sign out</string>
     <string name="mi5g_sign_in">Sign in…</string>
     <string name="mi5g_sign_in_again">Sign in again (refresh cookies)</string>
-    <string name="mi5g_youtube_help">Sign-in opens Google in Mi5G Dl's private built-in browser. Afterwards only youtube.com/google.com cookies are saved, in app-private storage on this phone: never synced, never logged, never sent anywhere except YouTube by yt-dlp. Google may block sign-in in embedded browsers ("This browser or app may not be secure"); downloads still work without it. Signing in does not always beat the bot check, which mostly depends on your network. Sign out deletes the cookies.</string>
+    <string name="mi5g_youtube_help">Sign-in opens Google in Mi5G Dl\'s private built-in browser. Afterwards only youtube.com/google.com cookies are saved, in app-private storage on this phone: never synced, never logged, never sent anywhere except YouTube by yt-dlp. Google may block sign-in in embedded browsers ("This browser or app may not be secure"); downloads still work without it. Signing in does not always beat the bot check, which mostly depends on your network. Sign out deletes the cookies.</string>
     <string name="mi5g_trim_start">Start</string>
     <string name="mi5g_trim_end">End</string>
     <string name="mi5g_trim_selected">Selected %1$s</string>
@@ -710,7 +710,7 @@ Are you sure you want to enable concurrent downloads?</string>
     <string name="mi5g_share_audio">Audio · %1$s</string>
     <string name="mi5g_advanced">Advanced…</string>
     <string name="mi5g_fetching_metadata">Fetching metadata…</string>
-    <string name="mi5g_metadata_failed">Couldn't read metadata; type the times manually.</string>
+    <string name="mi5g_metadata_failed">Couldn\'t read metadata; type the times manually.</string>
     <string name="mi5g_length_unknown">Length unknown; type the times manually.</string>
     <string name="mi5g_download">Download</string>
     <string name="mi5g_share_saved_hint">Saved to Download/Mi5G Dl (or your chosen folder). You can skip this sheet in Settings.</string>
