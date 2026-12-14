@@ -24,7 +24,10 @@ class LocaleBrandingResourceTest {
     fun applyLocaleFollowsTheSystemWhenNoOverrideIsStored() {
         val base = ApplicationProvider.getApplicationContext<Application>()
         val applied = LocaleHelper.applyLocale(base)
-        assertEquals(base, applied)
+        assertEquals(
+            LocaleHelper.systemDefaultLocale(base),
+            applied.resources.configuration.locales[0],
+        )
         assertTrue(LocaleHelper.getActiveLanguageTag(base).isEmpty())
     }
 
