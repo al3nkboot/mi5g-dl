@@ -3,7 +3,6 @@ package com.mvrk.vrka.update
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.mvrk.vrka.BuildConfig
 import com.mvrk.vrka.SettingsRepository
 import com.mvrk.vrka.update.security.ManifestValidationException
 import com.mvrk.vrka.update.security.ReleaseManifestVerifier
@@ -42,6 +41,11 @@ class AppUpdateManagerSecurityTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0).apply {
+            versionName = "5.0.0"
+            longVersionCode = 50000L
+        }
+        Shadows.shadowOf(context.packageManager).installPackage(pkgInfo)
         context.getSharedPreferences(AppUpdateDownloadWorker.PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .clear()
@@ -133,11 +137,6 @@ class AppUpdateManagerSecurityTest {
         )
         val sigBytes = TestPgpKeys.sign(manifestBytes, key)
 
-        // Ensure package info reflects current BuildConfig.VERSION_NAME
-        val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-        pkgInfo.versionName = BuildConfig.VERSION_NAME
-        Shadows.shadowOf(context.packageManager).installPackage(pkgInfo)
-
         val manager = AppUpdateManager(
             context = context,
             settingsRepository = settingsRepository,
@@ -206,7 +205,7 @@ class AppUpdateManagerSecurityTest {
                 "name": "VRKA-Android"
               },
               "release_tag": "$tag",
-              "application_id": "com.mvrk.vrka",
+              "application_id": "${context.packageName.removeSuffix(".debug")}",
               "version_name": "$versionName",
               "version_code": $versionCode,
               "source_commit": "0d721d0c6d3719a1c3f8a3e13bf986b2a37d2b45",

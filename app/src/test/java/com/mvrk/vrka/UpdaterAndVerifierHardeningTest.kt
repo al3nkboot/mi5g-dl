@@ -335,7 +335,7 @@ class UpdaterAndVerifierHardeningTest {
                   "schema_version": 1,
                   "repository": {"owner": "MaverickRox", "name": "VRKA-Android"},
                   "release_tag": "$tag",
-                  "application_id": "com.mvrk.vrka",
+                  "application_id": "${context.packageName.removeSuffix(".debug")}",
                   "version_name": "$ver",
                   "version_code": $code,
                   "source_commit": "60b473d5311605db642a81e322fe268bd5fb05ca",
