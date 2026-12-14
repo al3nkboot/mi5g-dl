@@ -181,7 +181,7 @@ androidComponents {
         if (variant.name == "devRelease") {
             variant.outputs.forEach { output ->
                 output.outputFileName.set(
-                    output.versionName.map { "VRKA-v$it-dev.apk" },
+                    output.versionName.map { "Mi5G-Dl-v$it-dev.apk" },
                 )
             }
         }
