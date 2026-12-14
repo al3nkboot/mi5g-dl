@@ -184,7 +184,7 @@ internal object DownloadRequestFactory {
                 trustedSessionHeaders = trustedSessionHeaderPairs(request),
                 expectedCookieJarDirectory = cookieJarRoot ?: cookieJarFile?.parentFile,
                 allowedProxyUrl = egressProxyUrl,
-                allowedCookieFiles = setOfNotNull(youtube?.cookieFile),
+                allowedCookieFiles = emptySet(),
             )
             require(validation == null) { validation.orEmpty() }
         }
