@@ -32,8 +32,8 @@ class ReleasePipelineEndToEndTest {
           "metadata_revision": 2,
           "channel": "stable",
           "repository": {
-            "owner": "MaverickRox",
-            "name": "VRKA-Android"
+            "owner": "al3nkboot",
+            "name": "mi5g-dl"
           },
           "release_tag": "v5.2.0",
           "application_id": "com.mvrk.vrka",

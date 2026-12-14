@@ -17,8 +17,8 @@ class ReleaseManifestTest {
           "metadata_revision": 1,
           "channel": "stable",
           "repository": {
-            "owner": "MaverickRox",
-            "name": "VRKA-Android"
+            "owner": "al3nkboot",
+            "name": "mi5g-dl"
           },
           "release_tag": "v5.1.0",
           "application_id": "com.mvrk.vrka",
@@ -49,7 +49,7 @@ class ReleaseManifestTest {
         assertEquals(1, manifest.schemaVersion)
         assertEquals(1L, manifest.metadataRevision)
         assertEquals("stable", manifest.channel)
-        assertEquals("MaverickRox", manifest.repository.owner)
+        assertEquals("al3nkboot", manifest.repository.owner)
         assertEquals("VRKA-Android", manifest.repository.name)
         assertEquals("v5.1.0", manifest.releaseTag)
         assertEquals("com.mvrk.vrka", manifest.applicationId)

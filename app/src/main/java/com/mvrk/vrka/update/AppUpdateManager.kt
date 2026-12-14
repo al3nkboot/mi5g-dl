@@ -617,7 +617,7 @@ class AppUpdateManager(
         private const val TAG = "VRKA-AppUpdateManager"
         const val SELF_UPDATE_DISABLED_MESSAGE =
             "VRKA app updates are disabled in Mi5G Dl. Use Settings → Mi5G Dl App Updates, or install a release from github.com/al3nkboot/mi5g-dl signed with the same key."
-        const val DEFAULT_API_ENDPOINT = "https://api.github.com/repos/MaverickRox/VRKA-Android/releases/latest"
+        const val DEFAULT_API_ENDPOINT = "https://api.github.com/repos/al3nkboot/mi5g-dl/releases/latest"
         private const val USER_AGENT = "VRKA-Android-AppUpdater"
         private const val CONNECT_TIMEOUT_MS = 15000
         private const val READ_TIMEOUT_MS = 30000

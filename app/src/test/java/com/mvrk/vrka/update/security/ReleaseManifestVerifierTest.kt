@@ -33,8 +33,8 @@ class ReleaseManifestVerifierTest {
           "metadata_revision": 1,
           "channel": "stable",
           "repository": {
-            "owner": "MaverickRox",
-            "name": "VRKA-Android"
+            "owner": "al3nkboot",
+            "name": "mi5g-dl"
           },
           "release_tag": "v5.1.0",
           "application_id": "com.mvrk.vrka",
