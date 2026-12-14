@@ -199,7 +199,7 @@ fun classifyDownloadError(errorMessage: String): FailureCategory {
     }
 
     // 9. Cloudflare / bot detection (browser-recoverable)
-    if (containsAny(lower, "cloudflare", "cf-chl-", "just a moment...", "just a moment", "attention required")) {
+    if (containsAny(lower, "cloudflare", "cf-chl-", "cf-mitigated", "cf_mitigated", "just a moment...", "just a moment", "attention required", "verification challenge", "site verification required", "verification was not completed")) {
         return FailureCategory.CLOUDFLARE
     }
 
@@ -277,7 +277,9 @@ fun classifyDownloadError(errorMessage: String): FailureCategory {
     }
 
     // 15. HTTP error / network rejection (browser-recoverable)
-    if (containsAny(lower, "http error", "403 forbidden", "unable to download webpage", "connection reset", "429")) {
+    if (containsAny(lower, "http error", "returned http", "endpoint probe returned http", "403 forbidden", "401 unauthorized", "404 not found", "410 gone", "unable to download webpage", "connection reset", "429") ||
+        Regex("""\b(?:http\s+(?:error\s+)?|returned\s+http\s+|status(?:\s+code)?\s+)[45]\d{2}\b""").containsMatchIn(lower)
+    ) {
         return FailureCategory.HTTP
     }
 
@@ -329,16 +331,23 @@ fun formatDownloadError(errorMessage: String): Pair<FailureCategory, String> {
             } else {
                 "This address is not supported by the active yt-dlp build."
             }
-        FailureCategory.HTTP ->
-            if (cleaned.contains("browser credential/custom header", ignoreCase = true)) {
-                "The site rejected the browser-fallback transfer. Mi5G Dl withheld credential-like browser headers because yt-dlp cannot safely scope them across redirects and media segments."
-            } else if (isSubtitleFailure(cleaned, "")) {
-                "The site rate-limited or rejected the subtitle request (HTTP 429 Too Many Requests). Try downloading without subtitles."
-            } else if (cleaned.contains("429", ignoreCase = true)) {
-                "The site rate-limited the request (HTTP 429 Too Many Requests). Try again later."
-            } else {
-                "The website rejected or interrupted the request."
+        FailureCategory.HTTP -> {
+            val statusCode = Regex("""\b([45]\d{2})\b""").find(cleaned)?.groupValues?.getOrNull(1)
+            when {
+                cleaned.contains("browser credential/custom header", ignoreCase = true) ->
+                    "The site rejected the browser-fallback transfer. Mi5G Dl withheld credential-like browser headers because yt-dlp cannot safely scope them across redirects and media segments."
+                isSubtitleFailure(cleaned, "") ->
+                    "The site rate-limited or rejected the subtitle request (HTTP 429 Too Many Requests). Try downloading without subtitles."
+                statusCode == "429" || cleaned.contains("429", ignoreCase = true) ->
+                    "The site rate-limited the request (HTTP 429 Too Many Requests). Try again later."
+                statusCode == "403" ->
+                    "The website rejected the request (HTTP 403 Forbidden)."
+                statusCode != null ->
+                    "The website rejected or interrupted the request (HTTP $statusCode)."
+                else ->
+                    "The website rejected or interrupted the request."
             }
+        }
         FailureCategory.UNKNOWN ->
             cleaned.ifBlank { errorMessage }.ifBlank { "The operation failed." }
     }
@@ -375,6 +384,35 @@ fun isSubtitleFailure(errorMessage: String, executionOutput: String = ""): Boole
         combined.contains("http error") ||
         combined.contains("rate-limit") ||
         combined.contains("rate limit")
+    )) {
+        return true
+    }
+    return false
+}
+
+/**
+ * Detects if a failure occurred strictly while downloading, converting, or embedding
+ * cover-art thumbnails (e.g., an unsupported container like WebM/AVI or a thumbnail HTTP error)
+ * after extraction/transfer succeeded, so VRKA can preserve the media without cover art.
+ */
+fun isThumbnailFailure(errorMessage: String, executionOutput: String = ""): Boolean {
+    val combined = "$errorMessage\n$executionOutput".lowercase()
+    val markers = listOf(
+        "supported filetypes for thumbnail embedding",
+        "embedthumbnailpperror",
+        "unable to embed thumbnail",
+        "unable to embed thumbnails",
+        "unable to embed using ffprobe & ffmpeg",
+        "thumbnail cannot be embedded",
+        "ffmpegthumbnailsconvertorpperror",
+        "skipping embedding the thumbnail",
+    )
+    if (markers.any { it in combined }) return true
+    if (combined.contains("thumbnail") && (
+        combined.contains("postprocessingerror") ||
+            combined.contains("unable to download") ||
+            combined.contains("http error") ||
+            combined.contains("conversion failed")
     )) {
         return true
     }
@@ -445,8 +483,10 @@ fun isFailureBrowserRecoverable(
         return false
     }
 
-    // Subtitle failures are outside the browser media-discovery fallback path.
-    if (isSubtitleFailure(errorMessage, executionOutput)) {
+    // Subtitle and thumbnail post-processing failures are outside the browser media-discovery fallback path.
+    if (isSubtitleFailure(errorMessage, executionOutput) ||
+        isThumbnailFailure(errorMessage, executionOutput)
+    ) {
         return false
     }
 

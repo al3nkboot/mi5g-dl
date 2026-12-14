@@ -26,8 +26,7 @@
 
 > **Based on VRKA by MVRK (MaverickRox), GPL-3.0** — https://github.com/MaverickRox/VRKA-Android
 >
-> Mi5G Dl is a rebranded fork of VRKA Android 5.1.5 (upstream commit
-> `0d721d0b6c084c854f642b0e62027a3195521e74`). All credit for the downloader engine,
+> Mi5G Dl is a rebranded fork of VRKA Android 5.3.0. All credit for the downloader engine,
 > browser fallback, UI and architecture goes to the upstream author. The original upstream
 > README is preserved unchanged in [README-VRKA-UPSTREAM.md](docs/reports/README-VRKA-UPSTREAM.md).
 > Desktop VRKA: https://github.com/MaverickRox/VRKA
@@ -45,6 +44,7 @@ This is a **modified version** of VRKA Android, changed by @midroid5G. See
 - Optional YouTube sign-in and bot-check recovery, Drive-file settings/history sync, and a precise-cut trim option.
 - 1.3.0 (versionCode 7) merges upstream VRKA Android 5.1.5: Room/SQLite queue and history with crash-safe publishing, full Arabic (and 13 other languages) plus RTL, GeckoView 159, playlist child jobs, share sheet, and pre-download size estimates.
 - 1.3.1 (versionCode 8) restores the Mi5G Dl home-screen wordmark and remaining user-visible branding after the 5.1.5 merge.
+- 1.4.0 (versionCode 9) merges upstream VRKA Android 5.3.0, keeping Mi5G Dl identity, Arabic/RTL, playlist, share, sync and YouTube sign-in features.
 
 ### Releases / self-update convention
 

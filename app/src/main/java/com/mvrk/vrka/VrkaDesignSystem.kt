@@ -21,6 +21,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,7 +75,9 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -444,10 +448,59 @@ fun VrkaChip(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = textColor,
             maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
         )
     }
 }
+
+/** Clips the composable to [shape] before applying click handling so press highlights stay inside rounded bounds. */
+internal fun Modifier.vrkaClickable(
+    shape: Shape,
+    enabled: Boolean = true,
+    role: Role? = null,
+    onClickLabel: String? = null,
+    onClick: () -> Unit,
+): Modifier = this
+    .clip(shape)
+    .clickable(
+        enabled = enabled,
+        role = role,
+        onClickLabel = onClickLabel,
+        onClick = onClick,
+    )
+
+/** Clips the composable to [shape] before applying selection handling so press highlights stay inside rounded bounds. */
+internal fun Modifier.vrkaSelectable(
+    shape: Shape,
+    selected: Boolean,
+    enabled: Boolean = true,
+    role: Role? = null,
+    onClick: () -> Unit,
+): Modifier = this
+    .clip(shape)
+    .selectable(
+        selected = selected,
+        enabled = enabled,
+        role = role,
+        onClick = onClick,
+    )
+
+/** Clips the composable to [shape] before applying toggle handling so press highlights stay inside rounded bounds. */
+internal fun Modifier.vrkaToggleable(
+    shape: Shape,
+    value: Boolean,
+    enabled: Boolean = true,
+    role: Role? = null,
+    onValueChange: (Boolean) -> Unit,
+): Modifier = this
+    .clip(shape)
+    .toggleable(
+        value = value,
+        enabled = enabled,
+        role = role,
+        onValueChange = onValueChange,
+    )
 
 @Composable
 fun VrkaPrimaryButton(
@@ -468,9 +521,9 @@ fun VrkaPrimaryButton(
         shape = RoundedCornerShape(VrkaTokens.RadiusMedium),
         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
             containerColor = VrkaTokens.Accent,
-            contentColor = Color.White,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
             disabledContainerColor = VrkaTokens.Accent.copy(alpha = 0.22f),
-            disabledContentColor = Color.White.copy(alpha = 0.35f),
+            disabledContentColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f),
         ),
         modifier = modifier.fillMaxWidth().height(height),
     ) {
@@ -617,11 +670,13 @@ fun VrkaGlassCard(
             )
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onClick,
-                    )
+                    Modifier
+                        .clip(shape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onClick,
+                        )
                 } else Modifier
             )
             .padding(contentPadding),
@@ -1119,6 +1174,7 @@ private fun VrkaNavItem(
     Box(
         modifier = modifier
             .fillMaxHeight()
+            .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1478,6 +1534,7 @@ internal fun VrkaGlowProgressBar(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     trackHeight: Dp = 4.dp,
+    indeterminate: Boolean = false,
 ) {
     val reduceMotion = remember { !android.animation.ValueAnimator.areAnimatorsEnabled() }
     val resolvedContentDescription = contentDescription
@@ -1494,7 +1551,21 @@ internal fun VrkaGlowProgressBar(
     // starts at full speed, so frequent updates restarting it do not make the bar stutter.
     val animatedProgress = remember { Animatable(0f) }
     val settled = remember { Animatable(0f) }
-    LaunchedEffect(target) {
+    LaunchedEffect(target, indeterminate) {
+        if (indeterminate) {
+            settled.snapTo(0f)
+            if (reduceMotion) {
+                animatedProgress.snapTo(0.35f)
+                return@LaunchedEffect
+            }
+            while (true) {
+                animatedProgress.snapTo(0.08f)
+                animatedProgress.animateTo(
+                    0.92f,
+                    tween(durationMillis = 1_100, easing = LinearOutSlowInEasing),
+                )
+            }
+        }
         val finished = target >= 1f
         if (reduceMotion) {
             animatedProgress.snapTo(target)
@@ -1524,7 +1595,11 @@ internal fun VrkaGlowProgressBar(
                 this.contentDescription = resolvedContentDescription
                 // ProgressBarRangeInfo supplies the determinate progress role/class to
                 // accessibility services; Compose has no separate Role.ProgressBar value.
-                progressBarRangeInfo = ProgressBarRangeInfo(target, 0f..1f, 0)
+                progressBarRangeInfo = if (indeterminate) {
+                    ProgressBarRangeInfo.Indeterminate
+                } else {
+                    ProgressBarRangeInfo(target, 0f..1f, 0)
+                }
             }
             // Not clipped: the cone fades out past these bounds, behind neighbouring text.
             .drawWithCache {

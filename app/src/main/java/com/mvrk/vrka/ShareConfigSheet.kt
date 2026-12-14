@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -257,6 +258,7 @@ internal fun ShareConfigSheet(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .windowInsetsPadding(WindowInsets.navigationBars)
+                        .imePadding()
                         .padding(bottom = 16.dp),
                 ) {
                     Surface(
@@ -388,7 +390,7 @@ internal fun ShareConfigSheet(
                                     onCheckedChange = { subtitles = it },
                                 )
                             }
-                            if (type == ShareMediaType.AUDIO && audioFormat != AudioFormat.WAV) {
+                            if (type == ShareMediaType.VIDEO || (type == ShareMediaType.AUDIO && audioFormat != AudioFormat.WAV)) {
                                 ShareOptionToggle(
                                     label = stringResource(R.string.opt_embed_thumbnail),
                                     checked = embedThumbnail,
@@ -530,7 +532,7 @@ private fun ShareOptionToggle(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .vrkaClickable(shape = RoundedCornerShape(8.dp)) { onCheckedChange(!checked) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -539,7 +541,7 @@ private fun ShareOptionToggle(
             onCheckedChange = onCheckedChange,
             colors = androidx.compose.material3.CheckboxDefaults.colors(
                 checkedColor = VrkaTokens.Accent,
-                checkmarkColor = androidx.compose.ui.graphics.Color.White,
+                checkmarkColor = MaterialTheme.colorScheme.onPrimary,
             ),
         )
         Spacer(Modifier.width(8.dp))

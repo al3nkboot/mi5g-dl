@@ -23,7 +23,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -79,22 +81,13 @@ class ShareReceiverActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent == null) return
-        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-        val rawText = when (intent.action) {
-            Intent.ACTION_SEND -> sharedText
-            Intent.ACTION_VIEW -> intent.dataString
-            else -> null
-        }
-        val extracted = ShareLinkValidator.extract(rawText)
-        if (extracted == null || !ShareLinkValidator.isValid(extracted)) {
-            return
-        }
-        val fingerprint = ShareIntentTracker.fingerprint(intent.action, intent.dataString, sharedText)
+        val extracted = extractValidatedUrl(intent) ?: return
+        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
+        val fingerprint = ShareIntentTracker.fingerprint(intent?.action, intent?.dataString, sharedText)
         if (!shareTracker.accept(fingerprint, System.currentTimeMillis())) return
 
         sharedLink = SharedLinkRequest(url = extracted, id = UUID.randomUUID().toString())
-        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent?.removeExtra(Intent.EXTRA_TEXT)
     }
 
     private fun restorePendingShare(savedInstanceState: Bundle?) {
@@ -131,9 +124,14 @@ class ShareReceiverActivity : ComponentActivity() {
                                 playlistItemCount = item.playlistItemCount,
                                 playlistItemId = item.playlistItemId,
                                 playlistGroupId = playlistGroupId,
+                                playlistTitle = item.playlistTitle,
                             ) to item.estimate
                         }
-                        when (val result = manager.enqueueBatch(batchItems, playlistGroupId)) {
+                        when (
+                            val result = withContext(Dispatchers.IO) {
+                                manager.enqueueBatch(batchItems, playlistGroupId)
+                            }
+                        ) {
                             is BatchEnqueueResult.Rejected -> Toast.makeText(this@ShareReceiverActivity, result.message, Toast.LENGTH_LONG).show()
                             is BatchEnqueueResult.Accepted -> {}
                         }
@@ -143,16 +141,29 @@ class ShareReceiverActivity : ComponentActivity() {
                         return@launch
                     }
                 }
-                val result = manager.enqueue(targetReq, est)
+                val result = withContext(Dispatchers.IO) { manager.enqueue(targetReq, est) }
                 if (result is EnqueueResult.Rejected) {
                     Toast.makeText(this@ShareReceiverActivity, result.message, Toast.LENGTH_LONG).show()
                 }
             }
         }
 
+        var permissionRequestedThisSession by remember { mutableStateOf(false) }
+
         val notificationLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission(),
-        ) {
+        ) { granted ->
+            permissionRequestedThisSession = true
+            lifecycleScope.launch {
+                manager.settingsRepository.setNotificationPermissionAsked(true)
+            }
+            if (!granted) {
+                Toast.makeText(
+                    this@ShareReceiverActivity,
+                    getString(R.string.snackbar_notifications_off),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
             val download = pendingDownload
             pendingDownload = null
             if (download != null) {
@@ -164,13 +175,22 @@ class ShareReceiverActivity : ComponentActivity() {
         var pendingPlaylistChoiceRequest by remember { mutableStateOf<Pair<DownloadRequest, SizeEstimate?>?>(null) }
 
         fun dispatchDownload(downloadRequest: DownloadRequest, estimate: SizeEstimate?) {
-            val needsPermission =
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            val notificationsGranted =
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     ContextCompat.checkSelfPermission(
                         this@ShareReceiverActivity,
                         Manifest.permission.POST_NOTIFICATIONS,
-                    ) != PackageManager.PERMISSION_GRANTED
-            if (needsPermission) {
+                    ) == PackageManager.PERMISSION_GRANTED
+            val shouldAsk = NotificationPermissionPolicy.shouldAskAutomaticallyOnDownload(
+                sdkInt = Build.VERSION.SDK_INT,
+                notificationsGranted = notificationsGranted,
+                permissionAsked = settings.notificationPermissionAsked || permissionRequestedThisSession,
+            )
+            if (shouldAsk) {
+                permissionRequestedThisSession = true
+                lifecycleScope.launch {
+                    manager.settingsRepository.setNotificationPermissionAsked(true)
+                }
                 pendingDownload = PendingDownload(downloadRequest, estimate)
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
@@ -237,5 +257,22 @@ class ShareReceiverActivity : ComponentActivity() {
 
         // Process-wide so two quick deliveries from the sharesheet stay one logical request.
         private val shareTracker = ShareIntentTracker()
+
+        internal fun extractValidatedUrl(intent: Intent?): String? {
+            if (intent == null) return null
+            val rawText = when (intent.action) {
+                Intent.ACTION_SEND -> {
+                    val mime = intent.type
+                    if (mime != null && !mime.startsWith("text/plain", ignoreCase = true)) return null
+                    intent.getStringExtra(Intent.EXTRA_TEXT)
+                }
+                Intent.ACTION_VIEW -> intent.dataString
+                else -> null
+            }
+            val extracted = ShareLinkValidator.extract(rawText) ?: return null
+            if (!ShareLinkValidator.isValid(extracted)) return null
+            if (runCatching { NetworkTargetPolicy.validateUrlSyntax(extracted) }.isFailure) return null
+            return extracted
+        }
     }
 }

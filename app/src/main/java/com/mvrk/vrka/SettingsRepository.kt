@@ -33,13 +33,24 @@ data class AppSettings(
     val defaultAudioFormat: AudioFormat = AudioFormat.MP3,
     val defaultMp3Bitrate: Int = 320,
     val updatePreference: UpdatePreference = UpdatePreference.NIGHTLY,
+    val updateCheckFrequency: UpdateCheckFrequency = UpdateCheckFrequency.DAILY,
+    val updateWifiOnly: Boolean = false,
+    val lastAppUpdateCheckTimestamp: Long = 0L,
     val concurrency: Int = 1,
     val concurrentDownloadsEnabled: Boolean = false,
     val maxConcurrentDownloads: Int = 2,
+    val multiConnectionEnabled: Boolean = true,
+    val multiConnectionCount: Int = SettingsRepository.DEFAULT_MULTI_CONNECTION_COUNT,
+    val downloadAlertStyle: DownloadAlertStyle = DownloadAlertStylePolicy.freshInstallDefault(
+        android.os.Build.VERSION.SDK_INT,
+    ),
+    val notificationPermissionAsked: Boolean = false,
+    val defaultEmbedThumbnail: Boolean = true,
     val h264CompatibilityMode: Boolean = false,
     val customCommandMode: Boolean = false,
     val customCommandTemplates: List<YtDlpCommandTemplate> = listOf(CustomCommandPolicy.starterTemplate()),
     val selectedCustomCommandTemplateId: String = "vrka-safe-starter",
+    val customRuntimesEnabled: Boolean = false,
     val showDownloadSizeConfirmation: Boolean = true,
     val shareSheetPreferences: ShareSheetPreferences? = null,
     val shareSkipSheet: Boolean = false,
@@ -69,15 +80,26 @@ open class SettingsRepository internal constructor(
         val defaultAudio = stringPreferencesKey("default_audio")
         val defaultBitrate = intPreferencesKey("default_bitrate")
         val updatePreference = stringPreferencesKey("update_preference")
+        val updateCheckFrequency = stringPreferencesKey("update_check_frequency")
+        val updateWifiOnly = booleanPreferencesKey("update_wifi_only")
         val concurrency = intPreferencesKey("concurrency")
         val concurrentDownloadsEnabled = booleanPreferencesKey("concurrent_downloads_enabled")
         val maxConcurrentDownloads = intPreferencesKey("max_concurrent_downloads")
+        val multiConnectionEnabled = booleanPreferencesKey("multi_connection_enabled")
+        val multiConnectionCount = intPreferencesKey("multi_connection_count")
+        // Round 3 Part B2: one style setting; the two Round 2 keys stay readable for migration.
+        val downloadAlertStyle = stringPreferencesKey("download_alert_style")
+        val notificationPermissionAsked = booleanPreferencesKey("notification_permission_asked")
+        val android16LiveAlertsEnabled = booleanPreferencesKey("android16_live_alerts_enabled")
+        val notificationPanelStyle = stringPreferencesKey("notification_panel_style")
+        val defaultEmbedThumbnail = booleanPreferencesKey("default_embed_thumbnail")
         val adBlocking = booleanPreferencesKey("ad_blocking")
         val lastAppUpdateCheckTimestamp = longPreferencesKey("last_app_update_check_timestamp")
         val h264CompatibilityMode = booleanPreferencesKey("h264_compatibility_mode")
         val customCommandMode = booleanPreferencesKey("custom_command_mode")
         val customCommandTemplates = stringPreferencesKey("custom_command_templates")
         val selectedCustomCommandTemplateId = stringPreferencesKey("selected_custom_command_template_id")
+        val customRuntimesEnabled = booleanPreferencesKey("custom_runtimes_enabled")
         val showDownloadSizeConfirmation = booleanPreferencesKey("show_download_size_confirmation")
         val shareSheetPreferences = stringPreferencesKey("share_sheet_preferences")
         val shareSkipSheet = booleanPreferencesKey("share_skip_sheet")
@@ -94,16 +116,18 @@ open class SettingsRepository internal constructor(
 
     init {
         if (scope != null) {
-            // Remove templates saved by older builds if they contain blocked credential,
-            // shell, or path options. Validation also runs again when a job is enqueued.
+            // Preserve legacy saved templates so invalid ones are flagged for review in Settings
+            // instead of being silently dropped or silently executed.
             scope.launch {
                 context.vrkaDataStore.edit { preferences ->
                     // This legacy preference no longer controls anything: uBlock is activated only
                     // inside the Browser Fallback runtime. Remove the obsolete stored toggle.
                     preferences.remove(Keys.adBlocking)
                     val current = preferences[Keys.customCommandTemplates]
-                    val safe = encodeTemplates(decodeTemplates(current))
-                    if (current != safe) preferences[Keys.customCommandTemplates] = safe
+                    val normalized = encodeTemplates(decodeTemplates(current))
+                    if (current != null && current != normalized) {
+                        preferences[Keys.customCommandTemplates] = normalized
+                    }
                 }
             }
         }
@@ -144,6 +168,15 @@ open class SettingsRepository internal constructor(
     suspend fun setUpdatePreference(value: UpdatePreference) =
         update(Keys.updatePreference, value.name)
 
+    suspend fun setUpdateCheckFrequency(value: UpdateCheckFrequency) =
+        update(Keys.updateCheckFrequency, value.name)
+
+    suspend fun setUpdateWifiOnly(value: Boolean) =
+        update(Keys.updateWifiOnly, value)
+
+    suspend fun awaitLatest(): AppSettings =
+        runCatching { mapSettings(context.vrkaDataStore.data.first()) }.getOrElse { settings.value }
+
     suspend fun setConcurrency(value: Int) =
         update(Keys.concurrency, value.coerceIn(1, 4))
 
@@ -165,9 +198,29 @@ open class SettingsRepository internal constructor(
         }
     }
 
+    suspend fun setMultiConnectionEnabled(value: Boolean) =
+        update(Keys.multiConnectionEnabled, value)
+
+    suspend fun setMultiConnectionCount(value: Int) =
+        update(
+            Keys.multiConnectionCount,
+            value.coerceIn(MIN_MULTI_CONNECTION_COUNT, MAX_MULTI_CONNECTION_COUNT),
+        )
+
+    suspend fun setDownloadAlertStyle(value: DownloadAlertStyle) =
+        update(Keys.downloadAlertStyle, value.name)
+
+    suspend fun setNotificationPermissionAsked(value: Boolean) =
+        update(Keys.notificationPermissionAsked, value)
+
+    suspend fun setDefaultEmbedThumbnail(value: Boolean) =
+        update(Keys.defaultEmbedThumbnail, value)
+
     suspend fun setH264CompatibilityMode(value: Boolean) = update(Keys.h264CompatibilityMode, value)
 
     suspend fun setCustomCommandMode(value: Boolean) = update(Keys.customCommandMode, value)
+
+    suspend fun setCustomRuntimesEnabled(value: Boolean) = update(Keys.customRuntimesEnabled, value)
 
     suspend fun setShowDownloadSizeConfirmation(value: Boolean) =
         update(Keys.showDownloadSizeConfirmation, value)
@@ -287,6 +340,7 @@ open class SettingsRepository internal constructor(
     private fun mapSettings(preferences: Preferences): AppSettings {
         val storedTheme = preferences[Keys.themeMode]
         val themeMode = when {
+            storedTheme == ThemeMode.SYSTEM.name -> ThemeMode.SYSTEM
             storedTheme == ThemeMode.LIGHT.name -> ThemeMode.LIGHT
             storedTheme == ThemeMode.DARK.name -> ThemeMode.DARK
             storedTheme == "AMOLED" -> ThemeMode.DARK
@@ -311,6 +365,15 @@ open class SettingsRepository internal constructor(
         val concurrentEnabled = preferences[Keys.concurrentDownloadsEnabled]
             ?: ((preferences[Keys.concurrency] ?: 1) > 1)
         val effectiveConcurrency = if (concurrentEnabled) maxConcurrent else 1
+        val multiConnectionEnabled = preferences[Keys.multiConnectionEnabled] ?: true
+        val multiConnectionCount = (preferences[Keys.multiConnectionCount] ?: DEFAULT_MULTI_CONNECTION_COUNT)
+            .coerceIn(MIN_MULTI_CONNECTION_COUNT, MAX_MULTI_CONNECTION_COUNT)
+        val downloadAlertStyle = DownloadAlertStylePolicy.migrate(
+            storedStyle = preferences[Keys.downloadAlertStyle],
+            legacyLiveAlertsEnabled = preferences[Keys.android16LiveAlertsEnabled],
+            sdkInt = android.os.Build.VERSION.SDK_INT,
+        )
+        val defaultEmbedThumbnail = preferences[Keys.defaultEmbedThumbnail] ?: true
         val templates = decodeTemplates(preferences[Keys.customCommandTemplates])
             .ifEmpty { listOf(CustomCommandPolicy.starterTemplate()) }
         val selectedTemplate = preferences[Keys.selectedCustomCommandTemplateId]
@@ -333,13 +396,25 @@ open class SettingsRepository internal constructor(
                 preferences[Keys.updatePreference],
                 UpdatePreference.NIGHTLY,
             ),
+            updateCheckFrequency = enumValue(
+                preferences[Keys.updateCheckFrequency],
+                UpdateCheckFrequency.DAILY,
+            ),
+            updateWifiOnly = preferences[Keys.updateWifiOnly] ?: false,
+            lastAppUpdateCheckTimestamp = preferences[Keys.lastAppUpdateCheckTimestamp] ?: 0L,
             concurrency = effectiveConcurrency,
             concurrentDownloadsEnabled = concurrentEnabled,
             maxConcurrentDownloads = maxConcurrent,
+            multiConnectionEnabled = multiConnectionEnabled,
+            multiConnectionCount = multiConnectionCount,
+            downloadAlertStyle = downloadAlertStyle,
+            notificationPermissionAsked = preferences[Keys.notificationPermissionAsked] ?: false,
+            defaultEmbedThumbnail = defaultEmbedThumbnail,
             h264CompatibilityMode = preferences[Keys.h264CompatibilityMode] ?: false,
             customCommandMode = preferences[Keys.customCommandMode] ?: false,
             customCommandTemplates = templates,
             selectedCustomCommandTemplateId = selectedTemplate,
+            customRuntimesEnabled = preferences[Keys.customRuntimesEnabled] ?: false,
             showDownloadSizeConfirmation =
                 SizeConfirmationPreference.resolve(preferences[Keys.showDownloadSizeConfirmation]),
             shareSheetPreferences =
@@ -361,7 +436,7 @@ open class SettingsRepository internal constructor(
                     name = item.optString("name"),
                     arguments = buildList { for (argIndex in 0 until minOf(args.length(), CustomCommandPolicy.MAX_ARGUMENTS)) add(args.optString(argIndex)) },
                 )
-                if (CustomCommandPolicy.validateTemplate(template.name, template.arguments) == null) add(template)
+                add(template)
             }
         }
     }.getOrDefault(emptyList())
@@ -377,4 +452,10 @@ open class SettingsRepository internal constructor(
 
     private inline fun <reified T : Enum<T>> enumValue(value: String?, fallback: T): T =
         enumValues<T>().firstOrNull { it.name == value } ?: fallback
+
+    companion object {
+        const val MIN_MULTI_CONNECTION_COUNT = 1
+        const val DEFAULT_MULTI_CONNECTION_COUNT = 8
+        const val MAX_MULTI_CONNECTION_COUNT = 16
+    }
 }

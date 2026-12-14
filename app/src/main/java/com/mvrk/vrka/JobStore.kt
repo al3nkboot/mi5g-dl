@@ -520,6 +520,7 @@ internal class JobStore(
                     .put("playlistGroupId", request.playlistGroupId)
                     .put("playlistGroup", request.playlistGroupId) // Mi5G 1.2.x field name
                     .put("playlistFolder", request.playlistFolder),
+                    .put("playlistTitle", request.playlistTitle),
             )
             .put("syncedFrom", job.syncedFrom)
     }
@@ -527,7 +528,7 @@ internal class JobStore(
     private fun decode(value: JSONObject, recoverActive: Boolean): DownloadJob? = runCatching {
         val encodedRequest = value.getJSONObject("request")
         val savedState = optionalEnum(value.optString("state"), JobState.FAILED, "state")
-        val keepSavedState = savedState.isTerminal || recoverActive
+        val keepSavedState = savedState.isTerminal || savedState == JobState.PAUSED || recoverActive
         val restoredState = if (keepSavedState) savedState else JobState.FAILED
         val restoredError = if (keepSavedState) {
             value.optString("error")
@@ -603,6 +604,7 @@ internal class JobStore(
                 playlistGroupId = encodedRequest.optString("playlistGroupId").takeIf { it.isNotBlank() && it != "null" }
                     ?: encodedRequest.optString("playlistGroup").takeIf { it.isNotBlank() },
                 playlistFolder = encodedRequest.optString("playlistFolder"),
+                playlistTitle = encodedRequest.optString("playlistTitle"),
             ),
             state = restoredState,
             title = value.optString("title"),

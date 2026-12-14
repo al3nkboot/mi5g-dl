@@ -1,6 +1,7 @@
 package com.mvrk.vrka
 
 import android.content.Context
+import com.mvrk.vrka.worker.ComponentFailureFormatter
 
 internal enum class ComponentStatusTone {
     SUCCESS,
@@ -35,7 +36,7 @@ internal data class ComponentStatusPresentation(
                     ComponentStatusPresentation(context.getString(R.string.comp_status_failed), ComponentStatusTone.ERROR)
                 status.checkState == ComponentCheckState.UPDATE_AVAILABLE ->
                     ComponentStatusPresentation(
-                        label = status.latestVersion?.let { versionLabel(it) } ?: context.getString(R.string.comp_status_update_available),
+                        label = status.latestVersion?.let { versionLabel(it, status.id) } ?: context.getString(R.string.comp_status_update_available),
                         tone = ComponentStatusTone.ACCENT,
                     )
                 status.checkState == ComponentCheckState.CHECK_FAILED ->
@@ -45,7 +46,7 @@ internal data class ComponentStatusPresentation(
                 else -> ComponentStatusPresentation(context.getString(R.string.comp_status_not_checked), ComponentStatusTone.NEUTRAL)
             }
             return state.copy(
-                installedText = context.getString(R.string.status_installed, versionLabel(status.installedVersion)),
+                installedText = context.getString(R.string.status_installed, versionLabel(status.installedVersion, status.id)),
                 secondaryText = localizedSecondaryText(context, status),
             )
         }
@@ -68,7 +69,7 @@ internal data class ComponentStatusPresentation(
                     ComponentStatusPresentation("Failed", ComponentStatusTone.ERROR)
                 status.checkState == ComponentCheckState.UPDATE_AVAILABLE ->
                     ComponentStatusPresentation(
-                    label = status.latestVersion?.let { versionLabel(it) } ?: "Update available",
+                    label = status.latestVersion?.let { versionLabel(it, status.id) } ?: "Update available",
                     tone = ComponentStatusTone.ACCENT,
                     )
                 status.checkState == ComponentCheckState.CHECK_FAILED ->
@@ -78,15 +79,27 @@ internal data class ComponentStatusPresentation(
                 else -> ComponentStatusPresentation("Not checked", ComponentStatusTone.NEUTRAL)
             }
             return state.copy(
-                installedText = "Installed: ${versionLabel(status.installedVersion)}",
+                installedText = "Installed: ${versionLabel(status.installedVersion, status.id)}",
                 secondaryText = status.message.takeIf(String::isNotBlank) ?: defaultSecondaryText(status),
             )
         }
 
-        fun versionLabel(installedVersion: String): String {
+        private val CALENDAR_VERSION_REGEX = Regex("""^20\d{2}\.\d{2}\.\d{2}(?:\..+)?$""")
+        private val STRICT_NUMERIC_VERSION_REGEX = Regex("""^\d+(?:\.\d+){1,3}$""")
+
+        fun validateNumericVersion(rawVersion: String?): String? {
+            val cleaned = rawVersion?.takeIf { it.isNotBlank() }
+                ?.let(ComponentUpdateManager::cleanVersionString)
+                ?.trim()
+                ?: return null
+            return cleaned.takeIf { STRICT_NUMERIC_VERSION_REGEX.matches(it) }
+        }
+
+        fun versionLabel(installedVersion: String, componentId: String? = null): String {
             val clean = ComponentUpdateManager.cleanVersionString(installedVersion)
             return when {
                 clean.isBlank() || clean.equals("Unknown", ignoreCase = true) -> "Unknown"
+                componentId == ComponentUpdateManager.ID_YTDLP || CALENDAR_VERSION_REGEX.matches(clean) -> clean
                 clean.startsWith("v", ignoreCase = true) -> clean
                 else -> "v$clean"
             }
@@ -94,30 +107,35 @@ internal data class ComponentStatusPresentation(
 
         private fun localizedSecondaryText(context: Context, status: ComponentStatus): String? {
             if (status.updateState == ComponentUpdateState.UPDATE_SUCCESS) {
-                return context.getString(R.string.status_updated_successfully, versionLabel(status.installedVersion))
-            }
-            if (status.message.isNotBlank() && !status.message.startsWith("Updated successfully", ignoreCase = true)) {
-                return status.message
+                return context.getString(R.string.status_updated_successfully, versionLabel(status.installedVersion, status.id))
             }
             return when {
                 status.checkState == ComponentCheckState.UP_TO_DATE ->
-                    status.latestVersion?.let { context.getString(R.string.status_up_to_date, versionLabel(it)) }
+                    (status.latestVersion ?: status.installedVersion.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) })
+                        ?.let { context.getString(R.string.status_up_to_date, versionLabel(it, status.id)) }
                 status.checkState == ComponentCheckState.UPDATE_AVAILABLE ->
-                    status.latestVersion?.let { context.getString(R.string.status_update_available_version, versionLabel(it)) }
-                status.checkState == ComponentCheckState.CHECK_FAILED || status.updateState == ComponentUpdateState.UPDATE_FAILED ->
+                    status.latestVersion?.let { context.getString(R.string.status_update_available_version, versionLabel(it, status.id)) }
+                status.updateState == ComponentUpdateState.UPDATE_FAILED ->
+                    status.error?.let { ComponentFailureFormatter.formatStatusMessage(it) }
+                status.checkState == ComponentCheckState.CHECK_FAILED ->
                     status.error?.let { context.getString(R.string.status_check_failed, it) }
+                status.message.startsWith("Channel switch:", ignoreCase = true) ->
+                    status.latestVersion?.let { context.getString(R.string.status_update_available_version, versionLabel(it, status.id)) }
+                        ?: status.message
                 else -> null
             }
         }
 
         private fun defaultSecondaryText(status: ComponentStatus): String? = when {
             status.checkState == ComponentCheckState.UP_TO_DATE ->
-                status.latestVersion?.let { "Up to date (${versionLabel(it)})" }
+                status.latestVersion?.let { "Up to date (${versionLabel(it, status.id)})" }
             status.checkState == ComponentCheckState.UPDATE_AVAILABLE ->
-                status.latestVersion?.let { "Update available: ${versionLabel(it)}" }
+                status.latestVersion?.let { "Update available: ${versionLabel(it, status.id)}" }
             status.updateState == ComponentUpdateState.UPDATE_SUCCESS ->
-                "Updated successfully to ${versionLabel(status.installedVersion)}"
-            status.checkState == ComponentCheckState.CHECK_FAILED || status.updateState == ComponentUpdateState.UPDATE_FAILED ->
+                "Updated successfully to ${versionLabel(status.installedVersion, status.id)}"
+            status.updateState == ComponentUpdateState.UPDATE_FAILED ->
+                status.error?.let { ComponentFailureFormatter.formatStatusMessage(it) }
+            status.checkState == ComponentCheckState.CHECK_FAILED ->
                 status.error?.let { "Check failed: $it" }
             else -> null
         }

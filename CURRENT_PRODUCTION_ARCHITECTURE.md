@@ -1,9 +1,9 @@
-# VRKA Android 5.1.5 (Local Remediation) — Current Architecture
+# VRKA Android 5.3.0 — Current Architecture
 
-This document defines the architecture of **VRKA Android v5.1.5** (`versionCode 50105`, local remediation tree relative to published `v5.1.4`). Release-specific build, cryptographic, and test evidence is recorded in [RELEASE_EVIDENCE.md](RELEASE_EVIDENCE.md). Subsystem verification and device validation evidence are recorded in [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md).
+This document defines the architecture of **VRKA Android v5.3.0** (`versionCode 50300`, building on `v5.2.0`). Release-specific build, cryptographic, and test evidence is recorded in [RELEASE_EVIDENCE.md](RELEASE_EVIDENCE.md). Subsystem verification and device validation evidence are recorded in [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md).
 
 > [!NOTE]
-> **v5.1.3 introduced and v5.1.5 retains (with Issue #23 queue/deletion remediation) the Room/SQLite storage authority.** The v5.1.2 APK used JSON `JobStore`,
+> **v5.1.3 introduced and v5.3.0 retains (with v5.1.5 Issue #23 remediation, v5.2.0 pause/resume durability, and v5.3.0 atomic `DiagnosticStore` initialization) the Room/SQLite storage authority.** The v5.1.2 APK used JSON `JobStore`,
 > `PublicationJournal`, and `StagingCleanupStore` files. v5.1.3+ imports their data through a
 > crash-safe legacy importer and uses Room for current jobs, publication state, and cleanup
 > obligations. The migration is documented separately in
@@ -17,9 +17,9 @@ This document defines the architecture of **VRKA Android v5.1.5** (`versionCode 
 
 VRKA Android is a native Android media downloader and passive web stream discovery application built with **Jetpack Compose** and **Kotlin Coroutines**. It has no application analytics, advertising, or telemetry SDK and does not upload History, diagnostics, or queue data to an application backend. Documented update checks and user-requested media/browser traffic are described in [docs/PRIVACY_NETWORK.md](docs/PRIVACY_NETWORK.md).
 
-The 5.1.0 and 5.1.1 releases established the following core architectural pillars, retained and hardened through 5.1.5:
-- **Primary Transfer Engine**: `yt-dlp` is the primary and sole transfer engine for both direct downloads and Browser Fallback acquisitions.
-- **Browser Fallback Engine**: Mozilla `GeckoView` operates in a task-scoped private session to load protected pages and observe media streams.
+The 5.1.0 and 5.1.1 releases established the following core architectural pillars, retained and hardened through 5.3.0:
+- **Primary Transfer Engine**: `yt-dlp` is the primary extraction and transfer engine for extractor downloads, playlists, subtitles on the `yt-dlp` path, and Browser Fallback transfers (`fromBrowserFallback = true` routes `DIRECT`, `HLS`, and `DASH` candidates through `yt-dlp`). An opt-in multi-connection OkHttp byte-range engine (`1`–`16` connections, default `8`) handles eligible direct user-submitted non-extractor HTTP(S) links and eligible non-Browser-Fallback resumes with GET-first range/validator checks and safe sequential fallback to `yt-dlp`.
+- **Browser Fallback Engine**: Mozilla `GeckoView` operates in a task-scoped private session to load protected pages, observe media streams, and surface interactive challenge prompts without bypassing anti-bot controls.
 - **Media Candidate Discovery**: An internal first-party `VRKA Media Detector` WebExtension passively intercepts media requests and DOM elements, passing candidates to native Kotlin via `GeckoMediaBridge`.
 - **Integrated Content Filtering**: Bundled `uBlock Origin` filters ad, tracking, and popup requests inside GeckoView during fallback discovery.
 - **Local Media Processing**: `FFmpeg` handles local audio extraction, container remuxing, stream validation, and optional H.264 transcoding.
@@ -31,7 +31,7 @@ The 5.1.0 and 5.1.1 releases established the following core architectural pillar
 
 ## 2. Interface Localization & Multilingual Architecture
 
-VRKA Android 5.1.5 retains complete interface localization across **14 distinct languages** plus **System Default**:
+VRKA Android 5.3.0 retains complete interface localization across **14 distinct languages** plus **System Default**:
 
 | Locale Tag | Language | Native Name | Layout Direction | Resource Directory |
 |---|---|---|---|---|
@@ -88,11 +88,16 @@ VRKA Android 5.1.5 retains complete interface localization across **14 distinct 
    - `yt-dlp` executes stream extraction and downloading directly to an isolated temporary staging directory (`cacheDir/staging/<jobId>`).
    - Progress callbacks stream bytes transferred, ETA, speed, and percentage to the foreground notification and Compose UI.
 3. **Local Post-Processing & Packaging**:
+   - During FFmpeg container muxing, thumbnail embedding, or audio extraction, VRKA clears stale transfer counters and displays an indeterminate `"Processing"` state until packaging completes.
+   - A job-scoped `MediaProbeCache` runs at most one `-show_streams -show_format` `ffprobe` pass per staged file to satisfy codec, duration, video/audio stream validation, and subtitle verification together.
    - If audio extraction is requested, `FFmpeg` extracts and encodes the selected format (MP3 with selectable 128–320 kbps bitrate, native Opus stream-copy with transcode fallback, or uncompressed 16-bit PCM WAV).
    - If H.264 Compatibility Mode is active and the video codec is not H.264, `FFmpeg` transcodes video via `libx264` while copying audio/subtitle tracks.
 4. **Validation & MediaStore Export**:
-   - Staged files are verified: non-zero byte size, valid container headers, and expected format.
-   - `OutputPublisher` publishes the final file to the user's destination directory (`Downloads/VRKA` or user-selected SAF tree), and commits the terminal `DONE` record, ordered outputs, reconciliation, and staging cleanup task atomically in Room (with `StateFlow` cache refreshed after commit).
+   - Before creating a provider item, `OutputPublisher` checks that available destination storage meets `>= 1.05x` staged size.
+   - `OutputPublisher` streams staged outputs through `ParcelFileDescriptor` + `FileChannel.transferTo` (6 MiB chunks, `FileUtils.copy` fallback on API 29+, throttled `"Saving to Downloads"` byte progress, `>= 64 MiB` journal checkpoints, single final `fsync`) and batches per-phase Room publication updates.
+   - MediaStore happy-path outputs verify exact byte length and 3 sampled SHA-256 windows (`first`/`mid`/`last` 8 MiB), escalating automatically to full read-back verification on any mismatch, crash recovery, strict audit, or SAF destination before committing `DONE` atomically in Room.
+5. **Contextual Live Alert & UI Clipping Contract**:
+   - `AlertReadiness` separates user preference (`DownloadAlertStyle.LIVE` vs `CLASSIC`) from OS permission/promotion/channel state (`N0`, `N1`, `L1`, `C1`, `OK`), requests `POST_NOTIFICATIONS` at most once in context before service start, and renders one-tap Settings remediation on Android 16+. Interactive surfaces clip press highlights to their rounded shapes via `vrkaClickable` / `vrkaSelectable` / `vrkaToggleable`.
 
 ---
 
@@ -144,11 +149,11 @@ When direct `yt-dlp` extraction fails due to anti-bot challenges (e.g., Cloudfla
 5. **Candidate Ranking & Selection**:
    The candidate store collects, de-duplicates, and ranks stream candidates based on container quality, audio/video streams, resolution, and reported bitrate.
 6. **yt-dlp Execution**:
-   VRKA probes the top-ranked candidate with `yt-dlp` and executes the transfer using standard yt-dlp requests.
+   VRKA propagates `fromBrowserFallback = true` provenance (`DownloadRequest`, `JobJsonCodec`, `ResumeCredentialStore`, `DownloadRequestFactory`), probes top-ranked candidates sequentially with clean per-candidate staging isolation, and transfers `DIRECT`, `HLS`, and `DASH` candidates through standard `yt-dlp` requests with typed failure phase reporting (`TransferFailurePhase`) and interactive challenge prompts when verification pages appear.
    > [!IMPORTANT]
    > User-defined custom yt-dlp template arguments and custom HTTP headers from normal mode are strictly isolated and not passed into Browser Fallback requests to ensure web player tokens and signatures are not corrupted.
 7. **Local Packaging & Publication**:
-   `FFmpeg` muxes streams, validates the container, and `OutputPublisher` saves the completed media file. Browser Fallback does not fetch subtitles; subtitle options apply to normal downloads.
+   `FFmpeg` muxes streams, validates the container, and `OutputPublisher` saves the completed media file.
 
 ---
 
@@ -156,19 +161,19 @@ When direct `yt-dlp` extraction fails due to anti-bot challenges (e.g., Cloudfla
 
 | Component | Nature | Role & Execution Boundary | Update Mechanism |
 |---|---|---|---|
-| **Mozilla GeckoView** | Core Engine | Headless / sandboxed browser engine hosting fallback navigation and extensions (`159.0.20261022150525`). | Static Gradle dependency (`geckoview-arm64-v8a`). Not updated via component updater. |
+| **Mozilla GeckoView** | Core Engine | Headless / sandboxed browser engine hosting fallback navigation and extensions (`161.0.20261118180411`). | Static Gradle dependency (`geckoview-arm64-v8a`). Never downloaded or updated by **Update All**. |
 | **VRKA Media Detector** | First-Party WebExtension | Passive media observation (`media-detector@vrka.mvrk.com`). Shipped in `assets/extensions/media-detector/`. | Shipped with application APK. |
-| **uBlock Origin** | Third-Party WebExtension | Network request and tracker filtering (`uBlock0@raymondhill.net` v1.74.0). Shipped as `assets/extensions/ublock.xpi`. | Updated in-app via `ComponentUpdateManager`. |
-| **yt-dlp** | Core Transfer Engine | Primary media extractor and downloader for both normal and browser fallback acquisitions. | Updated in-app via `ComponentUpdateManager` or custom runtime selection. |
-| **FFmpeg** | Local Media Engine | Local audio extraction, container muxing, validation, and optional H.264 transcoding. | Shipped via `youtubedl-android:ffmpeg` (`arm64-v8a`). |
+| **uBlock Origin** | Third-Party WebExtension | Network request and tracker filtering (`uBlock0@raymondhill.net`; `1.74.0` bundled at `assets/extensions/ublock.xpi`, updatable via AMO e.g. to `1.77.4`). | Updated in-app via `ComponentUpdateManager` (single check or sequential **Update All**). |
+| **yt-dlp** | Core Transfer Engine | Primary media extractor and downloader for both normal and browser fallback acquisitions (`2026.08.19` bundled; updatable in-app e.g. to `2026.11.23`). | Updated in-app via `ComponentUpdateManager` (**Update All**) or developer-gated custom runtime selection. |
+| **FFmpeg** | Local Media Engine | Local audio extraction (`7.1.1`), container muxing, validation, and optional H.264 transcoding. | Shipped via `youtubedl-android:ffmpeg` (`arm64-v8a`). Never downloaded or updated by **Update All**. |
 | **Puemos Extension** | **RETIRED** | **Completely removed from production.** No assets shipped, no runtime registration, no update mechanism. | One-time migration cleanup deletes legacy files from existing installs. |
-| **Dormant Transfer Prototype** | Prototype Code | `VrkaDownloadManager.downloadViaMediaEngine` and `MediaEngineRouter` exist in source only with no callers. | Dormant; not used in production. |
+| **Dormant Transfer Prototypes** | Dormant Source Modules | `HlsDashResumableDownloader`, `VrkaDownloadManager.downloadViaMediaEngine`, and `MediaEngineRouter` have zero active production callers in v5.2.0. | Dormant; not routed in production. |
 
 ---
 
 ## 6. Application Self-Updater Subsystem
 
-VRKA Android 5.1.5 retains the independent, cryptographically authenticated self-updater targeting official GitHub releases.
+VRKA Android 5.2.0 retains the independent, cryptographically authenticated self-updater targeting official GitHub releases.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -218,12 +223,12 @@ VRKA Android 5.1.5 retains the independent, cryptographically authenticated self
 ## 7. Component Updaters (yt-dlp & uBlock Origin)
 
 In-app component updates are managed independently from application self-updates:
-- **Target Components**: `yt-dlp` and `uBlock Origin` only.
-- **Background Execution**: Backed by `WorkManager` to ensure update downloads survive activity destruction.
-- **Concurrency Protection**: Strict single-flight locking per component prevents duplicate or spam requests.
-- **Dynamic Version Introspection**: `InstalledComponentVersionReader` dynamically reads `yt_dlp/version.py` directly from the active zipapp runtime or from bundled `R.raw.ytdlp` using `ZipFile` stream inspection.
+- **Target Components**: `yt-dlp` and `uBlock Origin` only (`Update All` orchestrates sequential updates strictly across those two downloadable components and never downloads or overwrites bundled `GeckoView` or `FFmpeg`).
+- **Background Execution**: Backed by `WorkManager` (supporting optional Wi-Fi-only `NetworkType.UNMETERED` constraint and `UpdateCheckFrequency` schedule) to ensure update downloads survive activity destruction.
+- **Concurrency Protection**: Strict mutex/single-flight guards prevent overlapping check or batch update races.
+- **Dynamic Version Introspection**: `InstalledComponentVersionReader` dynamically reads `yt_dlp/version.py` directly from the active zipapp runtime or from bundled `R.raw.ytdlp` using `ZipFile` stream inspection, and validates `FFmpeg -version` output cleanly (`MediaAssembly` / `BuildConfig.FFMPEG_VERSION`).
 - **Network Guards**: Bounded connect (6s) and read (6s) timeouts, an 8-second per-component deadline, and a 64 KiB response cap protect against slow or hanging connections.
-- **Custom Runtime Controls (`YtDlpRuntimeManager`)**: Custom `yt-dlp` binaries require a verified SHA-256 pin for trusted activation, gate the verified status pill strictly on `verifiedAt > 0L`, warn and require confirmation before installing unverified or experimental binaries, repair corrupted local runtime files on re-install/update when the upstream binary hash matches the recorded digest while still rejecting silent upstream mutations, and reset active working state cleanly on activation failures.
+- **Custom Runtime Controls (`YtDlpRuntimeManager`)**: Custom `yt-dlp` builds are gated behind `customRuntimesEnabled = false` by default, require a caller-supplied 64-char expected SHA-256 checksum, gate verified status strictly on `verifiedAt > 0L`, warn and require confirmation displaying repository owner + digest before installing unverified binaries, repair corrupted local runtime files on re-install/update when the upstream binary hash matches the recorded digest while still rejecting silent upstream mutations, and revert cleanly to **Stock** on activation failures.
 
 ---
 
@@ -234,7 +239,7 @@ The UI is built with **Jetpack Compose** using design tokens (`VrkaTokens`):
 - **AGSL RuntimeShader (API 33+)**: High-performance lens transform with 1.35× center magnification, 20-dp refraction height, 14-dp displacement, normal-map edge curvature, and chromatic aberration channel splitting. Fallback glass rendering is provided on API 26–32.
 - **Directional Luminous Wake Progress**: 18-track directional streak with cached analytic teardrop glow optimized for AMOLED black backgrounds.
 - **Resolution-Aware Size Estimation**: `SizeEstimator` runs a metadata-only yt-dlp preflight with the same `-f` selector and 60 fps sort as the transfer. `requested_formats` from that document are authoritative; the complete `formats` table still supplies every resolution chip. `MetadataRepository` caches each document by source, format selection, playlist range, runtime version, and a header digest. Browser Fallback clears the page-level estimate, estimates the selected candidate independently, and never blocks the transfer. Estimates that cannot be supported by metadata are shown as unavailable.
-- **Recoverable Job Storage**: Room stores current jobs, attempts, ordered publication batches and outputs, migration evidence, and cleanup obligations. Job state, outputs, and terminal completion commit atomically. The v5.1.5 UI state cache refreshes only from committed rows (architecture introduced in v5.1.3 and remediated for queue dispatch and History deletion in v5.1.5); malformed rows stay in quarantine and appear as safe damaged History entries. The v5.1.2 JSON stores remain historical migration inputs.
+- **Recoverable Job Storage**: Room stores current jobs, attempts, ordered publication batches and outputs, migration evidence, and cleanup obligations. Job state, outputs, and terminal completion commit atomically. The v5.2.0 UI state cache refreshes only from committed rows (architecture introduced in v5.1.3 and remediated for queue dispatch and History deletion in v5.1.5); malformed rows stay in quarantine and appear as safe damaged History entries. The v5.1.2 JSON stores remain historical migration inputs.
 - **API-Range Destination Policy**: API 29+ publishes through `MediaStore.Downloads` (`Downloads/VRKA`); API 26–28 require a granted SAF tree before a job starts and return to the folder prompt if permission is revoked.
 - **Dynamic Typography**: Monospace Space Mono (`VRKA Font`) and clean System (`Roboto`) font switching.
 

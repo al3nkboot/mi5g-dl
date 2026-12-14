@@ -200,15 +200,15 @@ class FailureClassifierTest {
     fun `command-line debug echo of print options is not mistaken for transfer started`() {
         val debugOutput = """
             [debug] Command-line config: ['--newline', '--progress', '--print', 'before_dl:__VRKA_TITLE__%(title)s', '--print', 'after_move:__VRKA_OUTPUT__%(filepath)s']
-            [generic] Extracting URL: https://missav.ws/en/jur-787
-            [generic] jur-787: Downloading webpage
+            [generic] Extracting URL: https://media.example.test/watch/sample-101
+            [generic] sample-101: Downloading webpage
             ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge
         """.trimIndent()
         assertFalse(isTransferFailureAfterResolution(executionOutput = debugOutput))
         assertTrue(isFailureBrowserRecoverable(
             category = FailureCategory.CLOUDFLARE,
             executionOutput = debugOutput,
-            targetUrl = "https://missav.ws/en/jur-787",
+            targetUrl = "https://media.example.test/watch/sample-101",
         ))
     }
 
@@ -416,22 +416,22 @@ class FailureClassifierTest {
     }
 
     @Test
-    fun `Case 15 - Existing 123AV browser fallback path remains valid`() {
+    fun `Case 15 - Generic Cloudflare and HTTP 403 fallback path remains valid`() {
         val cfError = "ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge"
         val (cat1, rec1) = classifyAndCheckRecoverable(
             errorMessage = cfError,
-            targetUrl = "https://123av.com/en/v/snos-313-uncensored-leaked",
+            targetUrl = "https://media.example.test/en/v/sample-video-202",
         )
         assertEquals(FailureCategory.CLOUDFLARE, cat1)
-        assertTrue("123AV Cloudflare challenge must remain browser-recoverable", rec1)
+        assertTrue("Generic Cloudflare challenge must remain browser-recoverable", rec1)
 
         val httpError = "HTTP Error 403: Forbidden"
         val (cat2, rec2) = classifyAndCheckRecoverable(
             errorMessage = httpError,
-            targetUrl = "https://123av.com/en/v/snos-313-uncensored-leaked",
+            targetUrl = "https://media.example.test/en/v/sample-video-202",
         )
         assertEquals(FailureCategory.HTTP, cat2)
-        assertTrue("123AV HTTP 403 must remain browser-recoverable", rec2)
+        assertTrue("Generic HTTP 403 must remain browser-recoverable", rec2)
     }
 
     @Test
@@ -470,5 +470,17 @@ class FailureClassifierTest {
         )
         assertEquals(FailureCategory.HTTP, nonYtCat)
         assertFalse("Subtitle errors on any site must not trigger browser fallback", nonYtRec)
+    }
+
+    @Test
+    fun `Case 18 - Endpoint probe HTTP 403 distinguishes generic HTTP from Cloudflare challenge`() {
+        val httpCat = classifyDownloadError("Endpoint probe returned HTTP 403")
+        assertEquals(FailureCategory.HTTP, httpCat)
+
+        val (http403Cat, _) = formatDownloadError("Endpoint probe returned HTTP 403")
+        assertEquals(FailureCategory.HTTP, http403Cat)
+
+        val cfCat = classifyDownloadError("Cloudflare verification challenge (cf-mitigated: challenge, HTTP 403)")
+        assertEquals(FailureCategory.CLOUDFLARE, cfCat)
     }
 }

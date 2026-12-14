@@ -421,13 +421,15 @@ class ReleaseManifestVerifierTest {
         }
     }
 
+    private fun archivedManifestFile(fileName: String): File? = listOf(
+        File("release-manifests/$fileName"),
+        File("../release-manifests/$fileName"),
+        File("../../release-manifests/$fileName"),
+    ).firstOrNull { it.exists() }
+
     @Test
     fun publishedManifestDetachedSignatureVerifiesWithPinnedPublicKey() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.0.manifest.json"),
-            File("../VRKA-Android-v5.1.0.manifest.json"),
-            File("../../VRKA-Android-v5.1.0.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.0.manifest.json")
         assertNotNull("The published v5.1.0 manifest must be present in the repository", manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         assertTrue("The published detached signature must be present", signatureFile.exists())
@@ -455,11 +457,7 @@ class ReleaseManifestVerifierTest {
 
     @Test
     fun publishedV511ManifestDetachedSignatureVerifiesWithPinnedPublicKey() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.1.manifest.json"),
-            File("../VRKA-Android-v5.1.1.manifest.json"),
-            File("../../VRKA-Android-v5.1.1.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.1.manifest.json")
         assertNotNull("The published v5.1.1 manifest must be present in the repository", manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         assertTrue("The published detached signature must be present", signatureFile.exists())
@@ -489,11 +487,7 @@ class ReleaseManifestVerifierTest {
 
     @Test
     fun publishedV512ManifestDetachedSignatureVerifiesWithPinnedPublicKey() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.2.manifest.json"),
-            File("../VRKA-Android-v5.1.2.manifest.json"),
-            File("../../VRKA-Android-v5.1.2.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.2.manifest.json")
         assertNotNull("The published v5.1.2 manifest must be present in the repository", manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         assertTrue("The published detached signature must be present", signatureFile.exists())
@@ -523,11 +517,7 @@ class ReleaseManifestVerifierTest {
 
     @Test
     fun publishedV513ManifestDetachedSignatureVerifiesWithPinnedPublicKey() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.3.manifest.json"),
-            File("../VRKA-Android-v5.1.3.manifest.json"),
-            File("../../VRKA-Android-v5.1.3.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.3.manifest.json")
         assertNotNull("The v5.1.3 manifest must be present in the repository", manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         assertTrue("The detached signature must be present", signatureFile.exists())
@@ -558,11 +548,7 @@ class ReleaseManifestVerifierTest {
 
     @Test
     fun publishedV514ManifestDetachedSignatureVerifiesWithPinnedPublicKey() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.4.manifest.json"),
-            File("../VRKA-Android-v5.1.4.manifest.json"),
-            File("../../VRKA-Android-v5.1.4.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.4.manifest.json")
         assertNotNull("The v5.1.4 manifest must be present in the repository", manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         assertTrue("The detached signature must be present", signatureFile.exists())
@@ -592,12 +578,41 @@ class ReleaseManifestVerifierTest {
     }
 
     @Test
+    fun publishedV520ManifestDetachedSignatureVerifiesWithPinnedPublicKey() {
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.2.0.manifest.json")
+        assertNotNull("The v5.2.0 manifest must be present in the repository", manifestFile)
+        val signatureFile = File(manifestFile!!.path + ".asc")
+        assertTrue("The detached signature must be present", signatureFile.exists())
+
+        val manifestBytes = manifestFile.readBytes()
+        val manifestObj = ReleaseManifest.fromJson(String(manifestBytes))
+        val issuedEpoch = ReleaseManifestVerifier.parseIso8601(manifestObj.issuedAt)
+            ?: error("The v5.2.0 manifest has an invalid issued_at")
+
+        val parsed = pinnedVerifier.verifyAndParseManifest(
+            manifestBytes = manifestBytes,
+            signatureBytes = signatureFile.readBytes(),
+            currentInstalledPackage = "com.mvrk.vrka",
+            currentInstalledVersionCode = 50105L,
+            currentStoredRevision = 8L,
+            expectedReleaseTag = "v5.2.0",
+            currentTimeMillis = issuedEpoch + 1_000L,
+            publicKey = pinnedPublicKey,
+            currentInstalledVersionName = "5.1.5",
+        )
+
+        assertEquals("5.2.0", parsed.versionName)
+        assertEquals(50200L, parsed.versionCode)
+        assertEquals(9L, parsed.metadataRevision)
+        assertEquals("5.1.0", parsed.minUpdaterVersion)
+        assertEquals("fa7e2f46d85206036507630e920c9bc711c181a2", parsed.sourceCommit)
+        assertEquals(156_893_308L, parsed.apk.sizeBytes)
+        assertEquals("b8580b0852bc5e130a4e160271ce7f07f5dec9c503addbeff447f2836809accf", parsed.apk.sha256)
+    }
+
+    @Test
     fun testValidV511ToV512UpgradeAcceptedByManifestVerifier() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.2.manifest.json"),
-            File("../VRKA-Android-v5.1.2.manifest.json"),
-            File("../../VRKA-Android-v5.1.2.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.2.manifest.json")
         assertNotNull("The published v5.1.2 manifest must be present in the repository", manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         val manifestBytes = manifestFile.readBytes()
@@ -622,11 +637,7 @@ class ReleaseManifestVerifierTest {
 
     @Test
     fun testManifestVerifierRejectsLowerVersionDowngrade() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.2.manifest.json"),
-            File("../VRKA-Android-v5.1.2.manifest.json"),
-            File("../../VRKA-Android-v5.1.2.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.2.manifest.json")
         assertNotNull(manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         val manifestBytes = manifestFile.readBytes()
@@ -668,11 +679,7 @@ class ReleaseManifestVerifierTest {
 
     @Test
     fun testManifestVerifierRejectsRevisionRollback() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.2.manifest.json"),
-            File("../VRKA-Android-v5.1.2.manifest.json"),
-            File("../../VRKA-Android-v5.1.2.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.2.manifest.json")
         assertNotNull(manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         val manifestBytes = manifestFile.readBytes()
@@ -698,11 +705,7 @@ class ReleaseManifestVerifierTest {
 
     @Test
     fun testManifestVerifierRejectsInvalidPackageOrTagMetadata() {
-        val manifestFile = listOf(
-            File("VRKA-Android-v5.1.2.manifest.json"),
-            File("../VRKA-Android-v5.1.2.manifest.json"),
-            File("../../VRKA-Android-v5.1.2.manifest.json"),
-        ).firstOrNull { it.exists() }
+        val manifestFile = archivedManifestFile("VRKA-Android-v5.1.2.manifest.json")
         assertNotNull(manifestFile)
         val signatureFile = File(manifestFile!!.path + ".asc")
         val manifestBytes = manifestFile.readBytes()
@@ -869,5 +872,141 @@ class ReleaseManifestVerifierTest {
             )
         }
         assertTrue(rollbackErr.message!!.contains("rollback detected"))
+    }
+
+    @Test
+    fun testVerifyDetachedSignatureHonorsInjectedClock() {
+        val baseTimeMs = 1_793_491_200_000L // 2026-11-01T00:00:00Z
+        val decoder = org.bouncycastle.openpgp.PGPUtil.getDecoderStream(testKey.secretKeyRing.inputStream())
+        val collection = org.bouncycastle.openpgp.PGPSecretKeyRingCollection(
+            decoder,
+            org.bouncycastle.openpgp.operator.jcajce.JcaKeyFingerprintCalculator().setProvider("BC"),
+        )
+        val secretKey = collection.asSequence().flatMap { it.secretKeys.asSequence() }.first { it.isSigningKey }
+        val privateKey = secretKey.extractPrivateKey(
+            org.bouncycastle.openpgp.operator.jcajce.JcePBESecretKeyDecryptorBuilder().setProvider("BC").build("".toCharArray()),
+        )
+        val generator = PGPSignatureGenerator(
+            JcaPGPContentSignerBuilder(secretKey.publicKey.algorithm, HashAlgorithmTags.SHA256).setProvider("BC"),
+        )
+        generator.init(PGPSignature.BINARY_DOCUMENT, privateKey)
+        val subpackets = org.bouncycastle.openpgp.PGPSignatureSubpacketGenerator().apply {
+            setIssuerFingerprint(false, secretKey.publicKey)
+            setSignatureCreationTime(false, Date(baseTimeMs))
+            setSignatureExpirationTime(false, 60L)
+        }
+        generator.setHashedSubpackets(subpackets.generate())
+        val payload = testManifestJson.toByteArray()
+        generator.update(payload)
+        val sigBytes = ByteArrayOutputStream().use { raw ->
+            ArmoredOutputStream(raw).use { armor -> generator.generate().encode(armor) }
+            raw.toByteArray()
+        }
+
+        // Within signature validity window according to injected clock
+        verifier.verifyDetachedSignature(
+            dataBytes = payload,
+            signatureBytes = sigBytes,
+            publicKey = testKey.publicKey,
+            currentTimeMillis = baseTimeMs + 30_000L,
+        )
+
+        // Past signature validity window according to injected clock
+        val err = assertThrows(ManifestValidationException::class.java) {
+            verifier.verifyAndParseManifest(
+                manifestBytes = payload,
+                signatureBytes = sigBytes,
+                currentInstalledPackage = "com.mvrk.vrka",
+                currentInstalledVersionCode = 50002L,
+                currentStoredRevision = 1L,
+                expectedReleaseTag = "v5.1.0",
+                currentTimeMillis = baseTimeMs + 120_000L,
+                publicKey = testKey.publicKey,
+            )
+        }
+        assertTrue(err.message!!.contains("expired", ignoreCase = true))
+    }
+
+    @Test
+    fun testVerifyDetachedSignatureRejectsMultipleSignaturesAndNonBinaryType() {
+        val payload = testManifestJson.toByteArray()
+        val sigOne = TestPgpKeys.sign(payload, testKey)
+        val extraKey = TestPgpKeys.generate()
+        val sigTwo = TestPgpKeys.sign(payload, extraKey)
+
+        // Decode both signatures and concatenate raw PGP signature packets into one stream
+        fun rawSigPacket(sigBytes: ByteArray): ByteArray {
+            val fact = org.bouncycastle.openpgp.PGPObjectFactory(
+                org.bouncycastle.openpgp.PGPUtil.getDecoderStream(sigBytes.inputStream()),
+                org.bouncycastle.openpgp.operator.jcajce.JcaKeyFingerprintCalculator().setProvider("BC"),
+            )
+            val list = fact.nextObject() as org.bouncycastle.openpgp.PGPSignatureList
+            return ByteArrayOutputStream().use { out ->
+                list.get(0).encode(out)
+                out.toByteArray()
+            }
+        }
+        val combinedRaw = rawSigPacket(sigOne) + rawSigPacket(sigTwo)
+        val multiErr = assertThrows(ManifestValidationException::class.java) {
+            verifier.verifyDetachedSignature(payload, combinedRaw, testKey.publicKey)
+        }
+        assertTrue(multiErr.message!!.contains("exactly one") || multiErr.message!!.contains("trailing"))
+
+        // Non-binary document signature (CANONICAL_TEXT_DOCUMENT = 0x01) must be rejected
+        val decoder = org.bouncycastle.openpgp.PGPUtil.getDecoderStream(testKey.secretKeyRing.inputStream())
+        val collection = org.bouncycastle.openpgp.PGPSecretKeyRingCollection(
+            decoder,
+            org.bouncycastle.openpgp.operator.jcajce.JcaKeyFingerprintCalculator().setProvider("BC"),
+        )
+        val secretKey = collection.asSequence().flatMap { it.secretKeys.asSequence() }.first { it.isSigningKey }
+        val privateKey = secretKey.extractPrivateKey(
+            org.bouncycastle.openpgp.operator.jcajce.JcePBESecretKeyDecryptorBuilder().setProvider("BC").build("".toCharArray()),
+        )
+        val textGen = PGPSignatureGenerator(
+            JcaPGPContentSignerBuilder(secretKey.publicKey.algorithm, HashAlgorithmTags.SHA256).setProvider("BC"),
+        )
+        textGen.init(PGPSignature.CANONICAL_TEXT_DOCUMENT, privateKey)
+        val subpackets = org.bouncycastle.openpgp.PGPSignatureSubpacketGenerator().apply {
+            setIssuerFingerprint(false, secretKey.publicKey)
+        }
+        textGen.setHashedSubpackets(subpackets.generate())
+        textGen.update(payload)
+        val textSigBytes = ByteArrayOutputStream().use { out ->
+            textGen.generate().encode(out)
+            out.toByteArray()
+        }
+        val typeErr = assertThrows(ManifestValidationException::class.java) {
+            verifier.verifyDetachedSignature(payload, textSigBytes, testKey.publicKey)
+        }
+        assertTrue(typeErr.message!!.contains("binary document", ignoreCase = true))
+    }
+
+    @Test
+    fun testValidateManifestDataEnforcesMinUpdaterVersion() {
+        val manifest = ReleaseManifest.fromJson(
+            testManifestJson.replace("\"min_updater_version\": \"5.0.0\"", "\"min_updater_version\": \"5.2.0\""),
+        )
+        val err = assertThrows(ManifestValidationException::class.java) {
+            verifier.validateManifestData(
+                manifest = manifest,
+                currentInstalledPackage = "com.mvrk.vrka",
+                currentInstalledVersionCode = 50002L,
+                currentStoredRevision = 1L,
+                expectedReleaseTag = "v5.1.0",
+                currentTimeMillis = 1_793_494_800_000L,
+                currentInstalledVersionName = "5.1.5",
+            )
+        }
+        assertTrue(err.message!!.contains("min_updater_version"))
+
+        verifier.validateManifestData(
+            manifest = manifest,
+            currentInstalledPackage = "com.mvrk.vrka",
+            currentInstalledVersionCode = 50002L,
+            currentStoredRevision = 1L,
+            expectedReleaseTag = "v5.1.0",
+            currentTimeMillis = 1_793_494_800_000L,
+            currentInstalledVersionName = "5.2.0",
+        )
     }
 }

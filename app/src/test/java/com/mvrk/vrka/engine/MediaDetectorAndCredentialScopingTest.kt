@@ -1,6 +1,7 @@
 package com.mvrk.vrka.engine
 
 import com.mvrk.vrka.HeaderValidation
+import com.mvrk.vrka.TestHttpsServerSupport
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -96,115 +97,131 @@ class MediaDetectorAndCredentialScopingTest {
 
     @Test
     fun `okHttpMediaTransport strips sensitive headers on cross-origin redirect and ping-pong`() = runBlocking {
+        val originASecure = TestHttpsServerSupport.startHttpsServer()
+        val originBSecure = TestHttpsServerSupport.startHttpsServer()
+        val securePortA = originASecure.address.port
+        val securePortB = originBSecure.address.port
         val observedBHeaders = CopyOnWriteArrayList<Map<String, List<String>>>()
         val observedAReturnHeaders = CopyOnWriteArrayList<Map<String, List<String>>>()
+        try {
+            originASecure.createContext("/start.m3u8") { ex ->
+                ex.responseHeaders.add("Location", "https://127.0.0.1:$securePortB/hop")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            originBSecure.createContext("/hop") { ex ->
+                observedBHeaders.add(ex.requestHeaders.toMap())
+                // Ping-pong back to origin A to ensure stripped credentials are never re-attached
+                ex.responseHeaders.add("Location", "https://127.0.0.1:$securePortA/final.m3u8")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            originASecure.createContext("/final.m3u8") { ex ->
+                observedAReturnHeaders.add(ex.requestHeaders.toMap())
+                val body = "#EXTM3U\n#EXT-X-ENDLIST".toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.write(body)
+                ex.close()
+            }
 
-        originAServer.createContext("/start.m3u8") { ex ->
-            ex.responseHeaders.add("Location", "http://127.0.0.1:$portB/hop")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
-        }
-        originBServer.createContext("/hop") { ex ->
-            observedBHeaders.add(ex.requestHeaders.toMap())
-            // Ping-pong back to origin A to ensure stripped credentials are never re-attached
-            ex.responseHeaders.add("Location", "http://127.0.0.1:$portA/final.m3u8")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
-        }
-        originAServer.createContext("/final.m3u8") { ex ->
-            observedAReturnHeaders.add(ex.requestHeaders.toMap())
-            val body = "#EXTM3U\n#EXT-X-ENDLIST".toByteArray()
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.write(body)
-            ex.close()
-        }
+            val transport = TestHttpsServerSupport.testTransport(allowLoopback = true)
+            val sensitiveInput = mapOf(
+                "Cookie" to "auth=supersecret",
+                "Authorization" to "Bearer secretjwt",
+                "Proxy-Authorization" to "Basic secretproxy",
+                "X-CSRF-Token" to "csrftok",
+                "X-Auth-Token" to "xauthtok",
+                "User-Agent" to "VRKA-Test/5.1.5",
+            )
 
-        val transport = OkHttpMediaTransport()
-        val sensitiveInput = mapOf(
-            "Cookie" to "auth=supersecret",
-            "Authorization" to "Bearer secretjwt",
-            "Proxy-Authorization" to "Basic secretproxy",
-            "X-CSRF-Token" to "csrftok",
-            "X-Auth-Token" to "xauthtok",
-            "User-Agent" to "VRKA-Test/5.1.5",
-        )
+            val text = transport.fetchTextBounded("https://127.0.0.1:$securePortA/start.m3u8", sensitiveInput)
+            assertTrue(text.contains("#EXTM3U"))
+            assertEquals(1, observedBHeaders.size)
+            assertEquals(1, observedAReturnHeaders.size)
 
-        val text = transport.fetchTextBounded("http://127.0.0.1:$portA/start.m3u8", sensitiveInput)
-        assertTrue(text.contains("#EXTM3U"))
-        assertEquals(1, observedBHeaders.size)
-        assertEquals(1, observedAReturnHeaders.size)
-
-        for (hdrs in listOf(observedBHeaders[0], observedAReturnHeaders[0])) {
-            val lowerKeys = hdrs.keys.map { it.lowercase() }.toSet()
-            assertFalse("Cookie leaked across redirect: $lowerKeys", "cookie" in lowerKeys)
-            assertFalse("Authorization leaked across redirect: $lowerKeys", "authorization" in lowerKeys)
-            assertFalse("Proxy-Authorization leaked: $lowerKeys", "proxy-authorization" in lowerKeys)
-            assertFalse("X-CSRF-Token leaked: $lowerKeys", "x-csrf-token" in lowerKeys)
-            assertFalse("X-Auth-Token leaked: $lowerKeys", "x-auth-token" in lowerKeys)
-            assertEquals("VRKA-Test/5.1.5", hdrs["User-agent"]?.firstOrNull() ?: hdrs["User-Agent"]?.firstOrNull())
+            for (hdrs in listOf(observedBHeaders[0], observedAReturnHeaders[0])) {
+                val lowerKeys = hdrs.keys.map { it.lowercase() }.toSet()
+                assertFalse("Cookie leaked across redirect: $lowerKeys", "cookie" in lowerKeys)
+                assertFalse("Authorization leaked across redirect: $lowerKeys", "authorization" in lowerKeys)
+                assertFalse("Proxy-Authorization leaked: $lowerKeys", "proxy-authorization" in lowerKeys)
+                assertFalse("X-CSRF-Token leaked: $lowerKeys", "x-csrf-token" in lowerKeys)
+                assertFalse("X-Auth-Token leaked: $lowerKeys", "x-auth-token" in lowerKeys)
+                assertEquals("VRKA-Test/5.1.5", hdrs["User-agent"]?.firstOrNull() ?: hdrs["User-Agent"]?.firstOrNull())
+            }
+        } finally {
+            originASecure.stop(0)
+            originBSecure.stop(0)
         }
     }
 
     @Test
     fun `okHttpMediaTransport preserves credentials across same-origin redirects and strips on downloadToFile and head`() = runBlocking {
+        val originASecure = TestHttpsServerSupport.startHttpsServer()
+        val originBSecure = TestHttpsServerSupport.startHttpsServer()
+        val securePortA = originASecure.address.port
+        val securePortB = originBSecure.address.port
         val observedSameOrigin = CopyOnWriteArrayList<Map<String, List<String>>>()
         val observedCrossOriginDownload = CopyOnWriteArrayList<Map<String, List<String>>>()
         val observedCrossOriginHead = CopyOnWriteArrayList<Map<String, List<String>>>()
-
-        originAServer.createContext("/same1") { ex ->
-            ex.responseHeaders.add("Location", "/same2")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
-        }
-        originAServer.createContext("/same2") { ex ->
-            observedSameOrigin.add(ex.requestHeaders.toMap())
-            val bytes = "MEDIA-BYTES".toByteArray()
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.write(bytes)
-            ex.close()
-        }
-        originAServer.createContext("/redir_to_b") { ex ->
-            ex.responseHeaders.add("Location", "http://127.0.0.1:$portB/media.mp4")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
-        }
-        originBServer.createContext("/media.mp4") { ex ->
-            if (ex.requestMethod == "HEAD") {
-                observedCrossOriginHead.add(ex.requestHeaders.toMap())
-                ex.responseHeaders.add("Content-Type", "video/mp4")
-                ex.sendResponseHeaders(200, -1)
-            } else {
-                observedCrossOriginDownload.add(ex.requestHeaders.toMap())
-                val bytes = "VIDEO".toByteArray()
+        try {
+            originASecure.createContext("/same1") { ex ->
+                ex.responseHeaders.add("Location", "/same2")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            originASecure.createContext("/same2") { ex ->
+                observedSameOrigin.add(ex.requestHeaders.toMap())
+                val bytes = "MEDIA-BYTES".toByteArray()
                 ex.sendResponseHeaders(200, bytes.size.toLong())
                 ex.responseBody.write(bytes)
+                ex.close()
             }
-            ex.close()
+            originASecure.createContext("/redir_to_b") { ex ->
+                ex.responseHeaders.add("Location", "https://127.0.0.1:$securePortB/media.mp4")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            originBSecure.createContext("/media.mp4") { ex ->
+                if (ex.requestMethod == "HEAD") {
+                    observedCrossOriginHead.add(ex.requestHeaders.toMap())
+                    ex.responseHeaders.add("Content-Type", "video/mp4")
+                    ex.sendResponseHeaders(200, -1)
+                } else {
+                    observedCrossOriginDownload.add(ex.requestHeaders.toMap())
+                    val bytes = "VIDEO".toByteArray()
+                    ex.sendResponseHeaders(200, bytes.size.toLong())
+                    ex.responseBody.write(bytes)
+                }
+                ex.close()
+            }
+
+            val transport = TestHttpsServerSupport.testTransport(allowLoopback = true)
+            val headers = mapOf(
+                "Cookie" to "session=ok",
+                "Authorization" to "Bearer tok",
+                "User-Agent" to "VRKA/5.1.5",
+            )
+
+            // Same-origin HTTPS redirect keeps Cookie & Authorization
+            val sameRes = transport.fetchTextBounded("https://127.0.0.1:$securePortA/same1", headers)
+            assertEquals("MEDIA-BYTES", sameRes)
+            assertEquals("session=ok", observedSameOrigin[0]["Cookie"]?.firstOrNull())
+            assertEquals("Bearer tok", observedSameOrigin[0]["Authorization"]?.firstOrNull())
+
+            // Cross-origin redirect during downloadToFile strips sensitive headers
+            val outFile = File.createTempFile("vrka_redir_", ".mp4").apply { deleteOnExit() }
+            val bytesWritten = transport.downloadToFile("https://127.0.0.1:$securePortA/redir_to_b", headers, outFile)
+            assertEquals(5L, bytesWritten)
+            assertFalse(observedCrossOriginDownload[0].keys.any { HeaderValidation.isSensitiveHeader(it) })
+
+            // Cross-origin redirect during head strips sensitive headers
+            val headInfo = transport.head("https://127.0.0.1:$securePortA/redir_to_b", headers)
+            assertEquals(200, headInfo.statusCode)
+            assertFalse(observedCrossOriginHead[0].keys.any { HeaderValidation.isSensitiveHeader(it) })
+        } finally {
+            originASecure.stop(0)
+            originBSecure.stop(0)
         }
-
-        val transport = OkHttpMediaTransport()
-        val headers = mapOf(
-            "Cookie" to "session=ok",
-            "Authorization" to "Bearer tok",
-            "User-Agent" to "VRKA/5.1.5",
-        )
-
-        // Same-origin redirect keeps Cookie & Authorization
-        val sameRes = transport.fetchTextBounded("http://127.0.0.1:$portA/same1", headers)
-        assertEquals("MEDIA-BYTES", sameRes)
-        assertEquals("session=ok", observedSameOrigin[0]["Cookie"]?.firstOrNull())
-        assertEquals("Bearer tok", observedSameOrigin[0]["Authorization"]?.firstOrNull())
-
-        // Cross-origin redirect during downloadToFile strips sensitive headers
-        val outFile = File.createTempFile("vrka_redir_", ".mp4").apply { deleteOnExit() }
-        val bytesWritten = transport.downloadToFile("http://127.0.0.1:$portA/redir_to_b", headers, outFile)
-        assertEquals(5L, bytesWritten)
-        assertFalse(observedCrossOriginDownload[0].keys.any { HeaderValidation.isSensitiveHeader(it) })
-
-        // Cross-origin redirect during head strips sensitive headers
-        val headInfo = transport.head("http://127.0.0.1:$portA/redir_to_b", headers)
-        assertEquals(200, headInfo.statusCode)
-        assertFalse(observedCrossOriginHead[0].keys.any { HeaderValidation.isSensitiveHeader(it) })
     }
 
     @Test
@@ -220,7 +237,7 @@ class MediaDetectorAndCredentialScopingTest {
             ex.close()
         }
 
-        val transport = OkHttpMediaTransport()
+        val transport = OkHttpMediaTransport(allowLoopbackForTest = true)
         val schemeErr = runCatching {
             transport.fetchTextBounded("http://127.0.0.1:$portA/bad_scheme")
         }.exceptionOrNull()
@@ -230,6 +247,36 @@ class MediaDetectorAndCredentialScopingTest {
             transport.fetchTextBounded("http://127.0.0.1:$portA/loop")
         }.exceptionOrNull()
         assertTrue(loopErr is IOException)
+    }
+
+    @Test
+    fun `okHttpMediaTransport strips redacted placeholder and forbidden headers from outbound wire requests`() = runBlocking {
+        val observedHeaders = CopyOnWriteArrayList<Map<String, List<String>>>()
+        originAServer.createContext("/clean-wire") { ex ->
+            observedHeaders.add(ex.requestHeaders.toMap())
+            val body = "ok".toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.write(body)
+            ex.close()
+        }
+
+        val transport = OkHttpMediaTransport(allowLoopbackForTest = true)
+        val body = transport.fetchTextBounded(
+            url = "http://127.0.0.1:$portA/clean-wire",
+            headers = mapOf(
+                "Authorization" to "[REDACTED]",
+                "X-Auth-Token" to "[REDACTED]",
+                "Host" to "spoofed.example",
+                "User-Agent" to "VRKA-Clean/1.0",
+            ),
+        )
+        assertEquals("ok", body)
+        val headers = observedHeaders.single()
+        val auth = headers.entries.firstOrNull { it.key.equals("Authorization", true) }?.value
+        val xAuth = headers.entries.firstOrNull { it.key.equals("X-Auth-Token", true) }?.value
+        assertEquals(null, auth)
+        assertEquals(null, xAuth)
+        assertEquals("VRKA-Clean/1.0", headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value?.firstOrNull())
     }
 
     @Test
@@ -428,6 +475,87 @@ class MediaDetectorAndCredentialScopingTest {
             assert.strictEqual(stateAfterBurst.hasReq('cap-0'), false);
             assert.strictEqual(stateAfterBurst.hasReq('cap-79'), true);
             assert.ok(stateAfterBurst.urlSize <= 64, 'urlHeadersMap must stay <= 64, got ' + stateAfterBurst.urlSize);
+
+            // 6. Status/MIME/Challenge filtering & extensionless retention & same-origin redirect preservation
+            const countBeforeFilterChecks = nativeMessages.length;
+
+            // 403 error on .mp4 must NOT be captured
+            listeners.onHeadersReceived[0]({
+                requestId: 'err-403',
+                tabId: 60,
+                statusCode: 403,
+                url: 'https://cdn-c.example/denied.mp4',
+                responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }]
+            });
+            // 200 text/html on .mp4 URL must NOT be captured
+            listeners.onHeadersReceived[0]({
+                requestId: 'html-200',
+                tabId: 60,
+                statusCode: 200,
+                url: 'https://cdn-c.example/fake.mp4',
+                responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
+            });
+            assert.strictEqual(nativeMessages.length, countBeforeFilterChecks);
+
+            // cf-mitigated challenge emits CHALLENGE_DETECTED and NOT MEDIA_DETECTED
+            listeners.onHeadersReceived[0]({
+                requestId: 'cf-1',
+                tabId: 60,
+                statusCode: 403,
+                url: 'https://example.com/watch',
+                responseHeaders: [
+                    { name: 'Content-Type', value: 'text/html' },
+                    { name: 'cf-mitigated', value: 'challenge' }
+                ]
+            });
+            assert.strictEqual(nativeMessages.length, countBeforeFilterChecks + 1);
+            assert.strictEqual(nativeMessages[nativeMessages.length - 1].type, 'CHALLENGE_DETECTED');
+
+            // Extensionless response with video/mp4 or Content-Disposition IS retained
+            listeners.onHeadersReceived[0]({
+                requestId: 'extless-1',
+                tabId: 60,
+                statusCode: 200,
+                url: 'https://cdn-c.example/stream?id=991',
+                responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }]
+            });
+            assert.strictEqual(nativeMessages[nativeMessages.length - 1].type, 'MEDIA_DETECTED');
+            assert.strictEqual(nativeMessages[nativeMessages.length - 1].candidate.kind, 'Video');
+
+            listeners.onHeadersReceived[0]({
+                requestId: 'extless-2',
+                tabId: 60,
+                statusCode: 200,
+                url: 'https://cdn-c.example/download/item123',
+                responseHeaders: [
+                    { name: 'Content-Type', value: 'application/octet-stream' },
+                    { name: 'Content-Disposition', value: 'attachment; filename="episode.mp4"' }
+                ]
+            });
+            assert.strictEqual(nativeMessages[nativeMessages.length - 1].type, 'MEDIA_DETECTED');
+            assert.strictEqual(nativeMessages[nativeMessages.length - 1].candidate.kind, 'Video');
+
+            // Same-origin redirect keeps headers cleanly while deleting requestHeadersMap entry
+            listeners.onBeforeSendHeaders[0]({
+                requestId: 'same-redir',
+                tabId: 60,
+                url: 'https://origin-s.example/start',
+                requestHeaders: [{ name: 'Cookie', value: 'sid=same' }]
+            });
+            listeners.onBeforeRedirect[0]({
+                requestId: 'same-redir',
+                tabId: 60,
+                redirectUrl: 'https://origin-s.example/media.mp4'
+            });
+            assert.strictEqual(inspectState().hasReq('same-redir'), false);
+            listeners.onHeadersReceived[0]({
+                requestId: 'same-redir',
+                tabId: 60,
+                statusCode: 200,
+                url: 'https://origin-s.example/media.mp4',
+                responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }]
+            });
+            assert.strictEqual(nativeMessages[nativeMessages.length - 1].candidate.headers['Cookie'], 'sid=same');
         """.trimIndent()
 
         val tempScript = File.createTempFile("vrka_bg_test_", ".js")

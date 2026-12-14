@@ -1,5 +1,7 @@
 package com.mvrk.vrka.engine
 
+import com.mvrk.vrka.BuildConfig
+import com.yausername.ffmpeg.FFmpeg
 import java.net.URI
 
 /**
@@ -7,60 +9,78 @@ import java.net.URI
  */
 object MediaAssembly {
 
-    fun durationMilliseconds(file: java.io.File, context: android.content.Context): Long? = runCatching {
-        val retriever = android.media.MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(file.absolutePath)
-            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-        } finally {
-            retriever.release()
-        }
+    private val STRICT_VERSION_PATTERN = Regex("""^(\d+(?:\.\d+){1,3})(?:[-+~._ ].*)?$""")
+
+    /** Parses `ffmpeg -version` stdout strictly, discarding non-zero exits and linker/error text. */
+    internal fun parseFfmpegVersionOutput(exitCode: Int, output: String?): String? {
+        if (exitCode != 0 || output.isNullOrBlank()) return null
+        val firstLine = output.lineSequence()
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            .orEmpty()
+        if (!firstLine.startsWith("ffmpeg version ", ignoreCase = true)) return null
+        val token = firstLine
+            .substring("ffmpeg version ".length)
+            .trim()
+            .substringBefore(' ')
+            .removePrefix("n")
+            .removePrefix("N")
+        return STRICT_VERSION_PATTERN.matchEntire(token)?.groupValues?.get(1)
+    }
+
+    internal fun validatedFfmpegConstant(): String =
+        STRICT_VERSION_PATTERN.matchEntire(BuildConfig.FFMPEG_VERSION.trim())?.groupValues?.get(1)
+            ?: BuildConfig.FFMPEG_VERSION
+
+    internal fun probeFfmpegVersion(context: android.content.Context): String? = runCatching {
+        runCatching { FFmpeg.getInstance().init(context) }
+        val ffmpegBin = java.io.File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        if (!ffmpegBin.exists() || !ffmpegBin.canExecute()) return@runCatching null
+        val pb = ProcessBuilder(ffmpegBin.absolutePath, "-version").redirectErrorStream(true)
+        configureFfmpegEnvironment(pb, context)
+        val process = pb.start()
+        val out = readProcessOutput(process, timeoutMs = 5_000L, maxChars = 1_024) ?: return@runCatching null
+        val exitCode = runCatching { process.exitValue() }.getOrDefault(-1)
+        parseFfmpegVersionOutput(exitCode, out)
     }.getOrNull()
+
+    fun ffmpegVersion(context: android.content.Context): String =
+        probeFfmpegVersion(context) ?: validatedFfmpegConstant()
+
+    internal fun durationMilliseconds(
+        file: java.io.File,
+        context: android.content.Context,
+        probeCache: MediaProbeCache? = null,
+    ): Long? {
+        if (probeCache != null) {
+            probeCache.probe(file, context)?.durationMs?.takeIf { it > 0L }?.let { return it }
+        }
+        return runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            } finally {
+                retriever.release()
+            }
+        }.getOrNull()
+    }
 
     fun isH264Codec(codec: String): Boolean =
         codec.trim().lowercase() in setOf("h264", "avc", "avc1", "video/avc") ||
             codec.trim().lowercase().startsWith("avc1.")
 
     /** Returns the first video MIME/codec name, or null when the file cannot be inspected. */
-    fun videoCodecName(
+    internal fun videoCodecName(
         file: java.io.File,
         context: android.content.Context,
+        probeCache: MediaProbeCache? = null,
         onProcessStarted: (Process) -> Unit = {},
     ): String? {
         if (!file.isFile || file.length() == 0L) return null
-        val mediaExtractorCodec = runCatching {
-            val extractor = android.media.MediaExtractor()
-            try {
-                extractor.setDataSource(file.absolutePath)
-                (0 until extractor.trackCount).firstNotNullOfOrNull { index ->
-                    val format = extractor.getTrackFormat(index)
-                    val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
-                    mime.takeIf { it.startsWith("video/", ignoreCase = true) }
-                }
-            } finally {
-                extractor.release()
-            }
-        }.getOrNull()
-        if (!mediaExtractorCodec.isNullOrBlank()) return mediaExtractorCodec
-
-        return runCatching {
-            val probe = java.io.File(context.applicationInfo.nativeLibraryDir, "libffprobe.so")
-            if (!probe.exists() || !probe.canExecute()) return null
-            val command = listOf(
-                probe.absolutePath,
-                "-v", "error",
-                "-select_streams", "v:0",
-                "-show_entries", "stream=codec_name",
-                "-of", "default=noprint_wrappers=1:nokey=1",
-                file.absolutePath,
-            )
-            val processBuilder = ProcessBuilder(command).redirectErrorStream(true)
-            configureFfmpegEnvironment(processBuilder, context)
-            val process = processBuilder.start()
-            onProcessStarted(process)
-            val output = readProcessOutput(process, timeoutMs = 10_000L, maxChars = 4_096) ?: return null
-            output.trim().takeIf { process.exitValue() == 0 && it.isNotBlank() }
-        }.getOrNull()
+        val cachedOrProbed = probeCache?.probe(file, context, onProcessStarted)
+            ?: MediaProbeParser.probeFile(file, context, onProcessStarted)
+        return cachedOrProbed?.videoCodec
     }
 
     fun buildH264CompatibilityCommand(
@@ -335,94 +355,39 @@ object MediaAssembly {
         }.getOrDefault(false)
     }
 
-    private fun configureFfmpegEnvironment(
-        processBuilder: ProcessBuilder,
-        context: android.content.Context,
-    ) {
+    internal fun buildNativeLdLibraryPath(context: android.content.Context): String {
         val nativeDir = context.applicationInfo.nativeLibraryDir
         val ffmpegUsrLib = java.io.File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
         val pythonUsrLib = java.io.File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib")
         fixUsrLibSymlinks(ffmpegUsrLib)
         fixUsrLibSymlinks(pythonUsrLib)
-        processBuilder.environment()["LD_LIBRARY_PATH"] = buildList {
+        return buildList {
             if (ffmpegUsrLib.exists()) add(ffmpegUsrLib.absolutePath)
             if (pythonUsrLib.exists()) add(pythonUsrLib.absolutePath)
-            add(nativeDir)
+            if (!nativeDir.isNullOrBlank()) add(nativeDir)
         }.joinToString(":")
+    }
+
+    private fun configureFfmpegEnvironment(
+        processBuilder: ProcessBuilder,
+        context: android.content.Context,
+    ) {
+        processBuilder.environment()["LD_LIBRARY_PATH"] = buildNativeLdLibraryPath(context)
     }
 
     /**
      * Dual verification: Probes media file with Android framework MediaExtractor and ffprobe
      * to verify whether a genuine timed text / subtitle stream exists inside the container.
      */
-    fun verifySubtitlePresence(
+    internal fun verifySubtitlePresence(
         file: java.io.File,
         context: android.content.Context,
+        probeCache: MediaProbeCache? = null,
         onProcessStarted: (Process) -> Unit = {},
     ): Boolean {
         if (!file.isFile || file.length() == 0L) return false
-
-        // 1. Android framework MediaExtractor verification
-        val extractorResult = runCatching {
-            val extractor = android.media.MediaExtractor()
-            try {
-                extractor.setDataSource(file.absolutePath)
-                val count = extractor.trackCount
-                for (i in 0 until count) {
-                    val format = extractor.getTrackFormat(i)
-                    val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty().lowercase()
-                    if (mime.startsWith("text/") ||
-                        mime.contains("subrip") ||
-                        mime.contains("vtt") ||
-                        mime.contains("subtitle") ||
-                        mime.contains("caption") ||
-                        mime.contains("cea-608") ||
-                        mime.contains("cea-708") ||
-                        mime.contains("quicktime_text") ||
-                        mime == "application/x-subrip" ||
-                        mime == "application/vtt"
-                    ) {
-                        return@runCatching true
-                    }
-                }
-                false
-            } finally {
-                runCatching { extractor.release() }
-            }
-        }.getOrDefault(false)
-
-        if (extractorResult) return true
-
-        // 2. ffprobe fallback verification
-        return runCatching {
-            val nativeDir = context.applicationInfo.nativeLibraryDir
-            val probeBin = java.io.File(nativeDir, "libffprobe.so")
-            if (!probeBin.exists() || !probeBin.canExecute()) return false
-            val ffmpegUsrLib = java.io.File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
-            val pythonUsrLib = java.io.File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib")
-            fixUsrLibSymlinks(ffmpegUsrLib)
-            fixUsrLibSymlinks(pythonUsrLib)
-
-            val ldPath = buildList {
-                if (ffmpegUsrLib.exists()) add(ffmpegUsrLib.absolutePath)
-                if (pythonUsrLib.exists()) add(pythonUsrLib.absolutePath)
-                add(nativeDir)
-            }.joinToString(":")
-
-            val pb = ProcessBuilder(
-                probeBin.absolutePath,
-                "-v", "error",
-                "-select_streams", "s",
-                "-show_entries", "stream=codec_type,codec_name",
-                "-of", "default=noprint_wrappers=1",
-                file.absolutePath,
-            )
-            pb.environment()["LD_LIBRARY_PATH"] = ldPath
-            pb.redirectErrorStream(true)
-            val process = pb.start()
-            onProcessStarted(process)
-            val output = readProcessOutput(process, timeoutMs = 10_000L, maxChars = 16_384) ?: return false
-            process.exitValue() == 0 && output.contains("codec_type=subtitle", ignoreCase = true)
-        }.getOrDefault(false)
+        val probed = probeCache?.probe(file, context, onProcessStarted)
+            ?: MediaProbeParser.probeFile(file, context, onProcessStarted)
+        return probed?.hasSubtitleStream == true
     }
 }

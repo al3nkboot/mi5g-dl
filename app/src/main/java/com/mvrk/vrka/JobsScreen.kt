@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -69,6 +71,10 @@ internal fun JobsScreen(
     totalJobCount: Int = jobs.size,
     onLoadAllIds: (suspend () -> List<String>)? = null,
     onCancel: (String) -> Unit,
+    onPause: ((String) -> Unit)? = null,
+    onResume: ((String) -> Unit)? = null,
+    onPauseAll: (() -> Unit)? = null,
+    onResumeAll: (() -> Unit)? = null,
     onRetry: (String) -> Unit,
     onOpen: (String) -> Unit,
     onShare: (String) -> Unit,
@@ -125,6 +131,8 @@ internal fun JobsScreen(
                 }
             },
             onCancel = { onCancel(job.id) },
+            onPause = onPause?.let { fn -> { fn(job.id) } },
+            onResume = onResume?.let { fn -> { fn(job.id) } },
             onRetry = { onRetry(job.id) },
             onOpen = onOpen,
             onShare = onShare,
@@ -199,6 +207,31 @@ internal fun JobsScreen(
                             onClick = { showClearAllDialog = true },
                             color = VrkaTokens.TextSecondary,
                         )
+                    }
+                } else if (!isHistory && displayCount > 0) {
+                    val hasPausable = jobs.any {
+                        !it.state.isTerminal &&
+                            it.state != JobState.PAUSED &&
+                            it.state != JobState.POSTPROCESSING &&
+                            it.state != JobState.WAITING_FOR_USER &&
+                            !it.publishStarted
+                    }
+                    val hasPaused = jobs.any { it.state == JobState.PAUSED }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (hasPausable && onPauseAll != null) {
+                            VrkaTextButton(
+                                text = stringResource(R.string.btn_pause_all),
+                                onClick = onPauseAll,
+                                color = VrkaTokens.AccentLight,
+                            )
+                        }
+                        if (hasPaused && onResumeAll != null) {
+                            VrkaTextButton(
+                                text = stringResource(R.string.btn_resume_all),
+                                onClick = onResumeAll,
+                                color = VrkaTokens.AccentLight,
+                            )
+                        }
                     }
                 }
             }
@@ -331,16 +364,17 @@ internal fun JobsScreen(
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = VrkaTokens.Destructive),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(44.dp),
+                                    .heightIn(min = 44.dp),
                             ) {
                                 Text(
                                     text = stringResource(R.string.btn_delete_file_and_record),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    maxLines = 2,
                                 )
                             }
 
@@ -360,15 +394,15 @@ internal fun JobsScreen(
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = VrkaTokens.TextPrimary),
                                     modifier = Modifier
                                         .weight(1.35f)
-                                        .height(42.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        .heightIn(min = 42.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 ) {
                                     Text(
                                         text = stringResource(R.string.btn_remove_record_only),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        maxLines = 2,
                                     )
                                 }
 
@@ -378,15 +412,15 @@ internal fun JobsScreen(
                                     colors = ButtonDefaults.textButtonColors(contentColor = VrkaTokens.TextSecondary),
                                     modifier = Modifier
                                         .weight(0.65f)
-                                        .height(42.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        .heightIn(min = 42.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                 ) {
                                     Text(
                                         text = stringResource(R.string.btn_cancel),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        maxLines = 2,
                                     )
                                 }
                             }
@@ -518,7 +552,9 @@ internal fun JobsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { clearAllDeleteFilesChecked = !clearAllDeleteFilesChecked },
+                            .vrkaClickable(shape = RoundedCornerShape(8.dp)) {
+                                clearAllDeleteFilesChecked = !clearAllDeleteFilesChecked
+                            },
                     ) {
                         Checkbox(
                             checked = clearAllDeleteFilesChecked,
@@ -569,6 +605,8 @@ private fun JobCard(
     isSelected: Boolean = false,
     onToggleSelect: (() -> Unit)? = null,
     onCancel: () -> Unit,
+    onPause: (() -> Unit)? = null,
+    onResume: (() -> Unit)? = null,
     onRetry: () -> Unit,
     onOpen: (String) -> Unit,
     onShare: (String) -> Unit,
@@ -578,15 +616,16 @@ private fun JobCard(
 ) {
     val context = LocalContext.current
     val sizeLabel = downloadSizeLabel(context, job)
+    val cardShape = RoundedCornerShape(14.dp)
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = cardShape,
         color = if (isSelected) VrkaTokens.SurfaceInset else VrkaTokens.SurfaceCard,
         border = BorderStroke(1.dp, if (isSelected) VrkaTokens.BorderActive else VrkaTokens.BorderSubtle),
         modifier = Modifier
             .fillMaxWidth()
             .then(
                 if (isSelectionMode && onToggleSelect != null) {
-                    Modifier.clickable(onClick = onToggleSelect)
+                    Modifier.vrkaClickable(shape = cardShape, onClick = onToggleSelect)
                 } else Modifier
             ),
     ) {
@@ -622,7 +661,9 @@ private fun JobCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(start = 10.dp),
+                        modifier = Modifier
+                            .padding(start = 10.dp)
+                            .widthIn(max = 165.dp),
                     ) {
                         Box(
                             modifier = Modifier
@@ -639,6 +680,7 @@ private fun JobCard(
                             ),
                             color = stateColor(job.state),
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -705,41 +747,64 @@ private fun JobCard(
                     )
                 }
 
-                if (job.state == JobState.DOWNLOADING || job.state == JobState.POSTPROCESSING) {
+                if (job.state == JobState.DOWNLOADING ||
+                    job.state == JobState.POSTPROCESSING ||
+                    job.state == JobState.PAUSED
+                ) {
+                    val context = LocalContext.current
+                    val postDeterminate = isDeterminatePostProcessing(job)
+                    val isIndeterminatePost = job.state == JobState.POSTPROCESSING && !postDeterminate
+                    val savingBytesText = savingProgressBytesLabel(context, job)
                     VrkaGlowProgressBar(
-                        progress = job.progress / 100f,
+                        progress = if (isIndeterminatePost) 0f else job.progress / 100f,
                         contentDescription = stringResource(R.string.progress_accessibility_label),
                         trackHeight = 4.dp,
+                        indeterminate = isIndeterminatePost,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp),
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${job.progress.toInt()}%",
-                            fontFamily = VrkaMonoFamily,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = VrkaTokens.AccentLight,
-                            // The progress bar exposes the same value to TalkBack; hide the
-                            // duplicate visible percentage node from the semantics tree.
-                            modifier = Modifier.clearAndSetSemantics { },
-                        )
-                        Text(
-                            text = listOfNotNull(
-                                job.speed.takeIf(String::isNotBlank),
-                                job.etaSeconds?.let(::formatEtaCompact),
-                            ).joinToString(" • "),
-                            fontFamily = VrkaMonoFamily,
-                            fontSize = 11.sp,
-                            color = VrkaTokens.TextSecondary,
-                        )
+                    if (!isIndeterminatePost) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${job.progress.toInt().coerceIn(0, 100)}%",
+                                fontFamily = VrkaMonoFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = VrkaTokens.AccentLight,
+                                // The progress bar exposes the same value to TalkBack; hide the
+                                // duplicate visible percentage node from the semantics tree.
+                                modifier = Modifier.clearAndSetSemantics { },
+                            )
+                            Text(
+                                text = when {
+                                    savingBytesText != null -> savingBytesText
+                                    job.state == JobState.DOWNLOADING &&
+                                        normalizeDownloadSpeedText(job.speed).isBlank() &&
+                                        (job.etaSeconds == null || job.etaSeconds < 0L) &&
+                                        job.detail.contains("refreshing link", true) ->
+                                        stringResource(R.string.status_refreshing_link)
+                                    job.state == JobState.DOWNLOADING &&
+                                        normalizeDownloadSpeedText(job.speed).isBlank() &&
+                                        (job.etaSeconds == null || job.etaSeconds < 0L) &&
+                                        (job.detail.contains("resuming", true) || (job.downloadedBytes ?: 0L) > 0L || job.progress > 0f) ->
+                                        stringResource(R.string.status_resuming)
+                                    else -> listOfNotNull(
+                                        normalizeDownloadSpeedText(job.speed).takeIf(String::isNotBlank),
+                                        job.etaSeconds?.let(::formatEtaCompact),
+                                    ).joinToString(" • ")
+                                },
+                                fontFamily = VrkaMonoFamily,
+                                fontSize = 11.sp,
+                                color = VrkaTokens.TextSecondary,
+                            )
+                        }
                     }
-                    if (sizeLabel != null) {
+                    if (sizeLabel != null && savingBytesText == null) {
                         Text(
                             text = sizeLabel,
                             fontFamily = VrkaMonoFamily,
@@ -786,6 +851,27 @@ private fun JobCard(
                                         VrkaOutlinedButton(
                                             text = stringResource(R.string.action_interact),
                                             onClick = onShowFallback,
+                                            height = 32.dp,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        )
+                                    }
+                                    if (job.state == JobState.PAUSED && onResume != null) {
+                                        VrkaOutlinedButton(
+                                            text = stringResource(R.string.btn_resume),
+                                            onClick = onResume,
+                                            height = 32.dp,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        )
+                                    } else if (
+                                        job.state != JobState.PAUSED &&
+                                        job.state != JobState.POSTPROCESSING &&
+                                        job.state != JobState.WAITING_FOR_USER &&
+                                        !job.publishStarted &&
+                                        onPause != null
+                                    ) {
+                                        VrkaOutlinedButton(
+                                            text = stringResource(R.string.btn_pause),
+                                            onClick = onPause,
                                             height = 32.dp,
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                         )
@@ -853,7 +939,7 @@ private fun stateColor(state: JobState): Color = when (state) {
     JobState.DONE -> VrkaTokens.Success
     JobState.FAILED -> VrkaTokens.Error
     JobState.CANCELLED -> VrkaTokens.TextTertiary
-    JobState.WAITING_FOR_USER, JobState.BROWSER_FALLBACK -> VrkaTokens.Warning
+    JobState.WAITING_FOR_USER, JobState.BROWSER_FALLBACK, JobState.PAUSED -> VrkaTokens.Warning
     else -> VrkaTokens.AccentLight
 }
 

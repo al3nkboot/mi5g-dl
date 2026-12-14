@@ -192,15 +192,15 @@ internal object PlaylistProgressParser {
     }
 }
 
-internal fun formatDownloadBytes(bytes: Long): String {
+internal fun formatDownloadBytes(bytes: Long, locale: Locale = Locale.US): String {
     if (bytes <= 0L) return "0 B"
     val mib = 1024.0 * 1024.0
     val gib = mib * 1024.0
     val kib = 1024.0
     return when {
-        bytes >= gib -> String.format(Locale.US, "%.2f GiB", bytes / gib)
-        bytes >= mib -> String.format(Locale.US, "%.1f MiB", bytes / mib)
-        bytes >= kib -> String.format(Locale.US, "%.0f KiB", bytes / kib)
+        bytes >= gib -> String.format(locale, "%.2f GiB", bytes / gib)
+        bytes >= mib -> String.format(locale, "%.1f MiB", bytes / mib)
+        bytes >= kib -> String.format(locale, "%.0f KiB", bytes / kib)
         else -> "$bytes B"
     }
 }
@@ -248,6 +248,32 @@ internal fun downloadSizeDisplay(job: DownloadJob): DownloadSizeDisplay {
             ?: return DownloadSizeDisplay.Hidden
         return DownloadSizeDisplay.Completed(size)
     }
+    if (job.state == JobState.PAUSED) {
+        return when {
+            downloaded != null && reported != null ->
+                DownloadSizeDisplay.DownloadedOfTotal(
+                    downloaded,
+                    reported,
+                    job.reportedTotalIsExact,
+                    stream = job.activeStream,
+                    playlistItemIndex = job.playlistItemIndex,
+                    playlistItemCount = job.playlistItemCount,
+                )
+            downloaded != null && estimated != null ->
+                DownloadSizeDisplay.DownloadedOfTotal(
+                    downloaded,
+                    estimated,
+                    estimateExact,
+                    stream = job.activeStream,
+                    playlistItemIndex = job.playlistItemIndex,
+                    playlistItemCount = job.playlistItemCount,
+                )
+            downloaded != null -> DownloadSizeDisplay.Downloaded(downloaded)
+            reported != null -> DownloadSizeDisplay.Total(reported, job.reportedTotalIsExact)
+            estimated != null -> DownloadSizeDisplay.Total(estimated, estimateExact)
+            else -> DownloadSizeDisplay.Hidden
+        }
+    }
     if (!active) {
         // Failed/cancelled jobs keep whatever was transferred so the row is still useful.
         return when {
@@ -286,20 +312,31 @@ internal fun downloadSizeDisplay(job: DownloadJob): DownloadSizeDisplay {
     }
 }
 
-internal fun downloadSizeLabel(context: Context, job: DownloadJob): String? =
-    when (val display = downloadSizeDisplay(job)) {
+internal fun savingProgressBytesLabel(rawContext: Context, job: DownloadJob): String? {
+    if (job.state != JobState.POSTPROCESSING || !isSavingToDownloadsDetail(job.detail)) return null
+    val total = job.reportedTotalBytes?.takeIf { it > 0L } ?: return null
+    val downloaded = (job.downloadedBytes ?: 0L).coerceIn(0L, total)
+    val context = LocaleHelper.localizedContext(rawContext)
+    val locale = LocaleHelper.activeLocale(context)
+    return "${formatDownloadBytes(downloaded, locale)} / ${formatDownloadBytes(total, locale)}"
+}
+
+internal fun downloadSizeLabel(rawContext: Context, job: DownloadJob): String? {
+    val context = LocaleHelper.localizedContext(rawContext)
+    val locale = LocaleHelper.activeLocale(context)
+    return when (val display = downloadSizeDisplay(job)) {
         DownloadSizeDisplay.Calculating -> context.getString(R.string.download_size_calculating)
         DownloadSizeDisplay.Unavailable -> context.getString(R.string.estimate_unavailable)
         is DownloadSizeDisplay.CalculatingTotal -> context.getString(
             R.string.download_size_calculating_with_bytes,
-            formatDownloadBytes(display.downloadedBytes),
+            formatDownloadBytes(display.downloadedBytes, locale),
         )
         is DownloadSizeDisplay.Downloaded ->
-            context.getString(R.string.download_size_downloaded, formatDownloadBytes(display.bytes))
+            context.getString(R.string.download_size_downloaded, formatDownloadBytes(display.bytes, locale))
         is DownloadSizeDisplay.Total ->
             context.getString(
                 R.string.download_size_total,
-                formatDownloadBytes(display.bytes).withApproximateMarker(display.exact),
+                formatDownloadBytes(display.bytes, locale).withApproximateMarker(display.exact),
             )
         is DownloadSizeDisplay.DownloadedOfTotal -> {
             val scope = buildList {
@@ -318,8 +355,8 @@ internal fun downloadSizeLabel(context: Context, job: DownloadJob): String? =
                     ActiveStream.MEDIA, null -> Unit
                 }
             }.joinToString(" · ")
-            val downloaded = formatDownloadBytes(display.downloadedBytes)
-            val total = formatDownloadBytes(display.totalBytes)
+            val downloaded = formatDownloadBytes(display.downloadedBytes, locale)
+            val total = formatDownloadBytes(display.totalBytes, locale)
                 .withApproximateMarker(display.exact)
             if (scope.isBlank()) {
                 context.getString(R.string.download_size_downloaded_of, downloaded, total)
@@ -333,8 +370,9 @@ internal fun downloadSizeLabel(context: Context, job: DownloadJob): String? =
             }
         }
         is DownloadSizeDisplay.Completed ->
-            context.getString(R.string.download_size_completed, formatDownloadBytes(display.bytes))
+            context.getString(R.string.download_size_completed, formatDownloadBytes(display.bytes, locale))
         DownloadSizeDisplay.Hidden -> null
     }
+}
 
 private fun String.withApproximateMarker(exact: Boolean): String = if (exact) this else "~$this"

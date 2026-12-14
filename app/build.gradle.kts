@@ -46,14 +46,15 @@ val signingProperties = if (productionSigningRequested) {
 } else {
     null
 }
-val geckoViewVersion = "159.0.20261022150525"
-val upstreamVrkaVersion = "5.1.5"
+val geckoViewVersion = "161.0.20261118180411"
+val ffmpegVersion = "7.1.1"
+val upstreamVrkaVersion = "5.3.0"
 
 extensions.configure<ApplicationExtension> {
     namespace = "com.mvrk.vrka"
     compileSdk {
         version = release(37) {
-            // GeckoView 159 publishes minCompileSdk 37.2; this only affects compilation.
+            // GeckoView 161 publishes minCompileSdk 37.2; this only affects compilation.
             minorApiLevel = 2
         }
     }
@@ -67,9 +68,10 @@ extensions.configure<ApplicationExtension> {
         targetSdk {
             version = release(36)
         }
-        versionCode = 8
-        versionName = "1.3.1 (based on VRKA $upstreamVrkaVersion)"
+        versionCode = 9
+        versionName = "1.4.0 (based on VRKA $upstreamVrkaVersion)"
         buildConfigField("String", "GECKOVIEW_VERSION", "\"$geckoViewVersion\"")
+        buildConfigField("String", "FFMPEG_VERSION", "\"$ffmpegVersion\"")
         buildConfigField("String", "UPSTREAM_VRKA_VERSION", "\"$upstreamVrkaVersion\"")
         // Mi5G Dl: upstream VRKA GitHub self-update is disabled so VRKA APKs are never installed over this fork.
         buildConfigField("boolean", "APP_SELF_UPDATE_ENABLED", "false")
@@ -186,6 +188,48 @@ androidComponents {
     }
 }
 
+val webp16KbDir = layout.projectDirectory.dir("third-party/libwebp-1.6.0-16kb/arm64-v8a")
+val repackFfmpeg16KbScript = rootProject.layout.projectDirectory.file("tools/repack_ffmpeg_16kb.py")
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("NativeLibs") }.configureEach {
+    inputs.dir(webp16KbDir)
+    inputs.file(repackFfmpeg16KbScript)
+    val webpPath = webp16KbDir.asFile.absolutePath
+    val scriptPath = repackFfmpeg16KbScript.asFile.absolutePath
+    doLast {
+        val zipTargets = outputs.files.files
+            .flatMap { root -> root.walkTopDown().toList() }
+            .filter { it.isFile && it.name == "libffmpeg.zip.so" && it.parentFile?.name == "arm64-v8a" }
+        if (zipTargets.isEmpty()) {
+            throw GradleException("Expected merged arm64-v8a/libffmpeg.zip.so in $name outputs")
+        }
+        val pythonCmd = listOf("python3", "python").firstOrNull { candidate ->
+            try {
+                ProcessBuilder(candidate, "--version").start().waitFor() == 0
+            } catch (_: Exception) {
+                false
+            }
+        } ?: throw GradleException("Python interpreter (python3/python) is required to repack 16 KB libffmpeg.zip.so")
+
+        for (target in zipTargets) {
+            val process = ProcessBuilder(
+                pythonCmd,
+                scriptPath,
+                "--zip",
+                target.absolutePath,
+                "--webp-dir",
+                webpPath,
+            ).redirectErrorStream(true).start()
+            val out = process.inputStream.bufferedReader().readText()
+            val exitCode = process.waitFor()
+            if (exitCode != 0) {
+                throw GradleException("repack_ffmpeg_16kb.py failed (exit=$exitCode) for ${target.absolutePath}:\n$out")
+            }
+            logger.lifecycle("16KB WebP repack ($name): ${out.trim()}")
+        }
+    }
+}
+
 abstract class VerifyReleaseSigningTask : DefaultTask() {
     @get:Input
     abstract val hasCredentials: Property<Boolean>
@@ -204,8 +248,10 @@ abstract class VerifyReleaseSigningTask : DefaultTask() {
 }
 
 val hasReleaseSigning = signingProperties != null
+val unsignedReleaseForApksigner =
+    gradle.startParameter.projectProperties["vrkaUnsignedRelease"]?.toBoolean() == true
 val verifyReleaseSigning = tasks.register<VerifyReleaseSigningTask>("verifyReleaseSigning") {
-    hasCredentials.set(hasReleaseSigning)
+    hasCredentials.set(hasReleaseSigning || unsignedReleaseForApksigner)
 }
 
 tasks.matching { it.name in listOf("validateSigningRelease", "packageRelease") }.configureEach {
@@ -222,33 +268,33 @@ dependencies {
     implementation("androidx.paging:paging-compose:$pagingVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
 
-    val composeBom = platform("androidx.compose:compose-bom:2026.06.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.11.01")
     implementation(composeBom)
-    implementation("androidx.core:core-ktx:1.18.0")
+    implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.10.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20251224")
     testImplementation("xpp3:xpp3:1.1.4c")
     testImplementation("xmlpull:xmlpull:1.1.3.1")
-    testImplementation("org.robolectric:robolectric:4.17")
-    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("androidx.test:core:1.7.0")
 
-    implementation("androidx.datastore:datastore-preferences:1.2.1")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     implementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoViewVersion")
-    implementation("org.bouncycastle:bcpg-jdk18on:1.85")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.85.2")
-    implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("org.bouncycastle:bcpg-jdk18on:1.87")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
 
     val media3Version = "1.11.1"
     implementation("androidx.media3:media3-common:$media3Version")
@@ -256,10 +302,10 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.room:room-testing:2.8.5")
     androidTestImplementation(composeBom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

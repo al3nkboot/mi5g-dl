@@ -39,6 +39,7 @@ internal class RoomStorageRepository(
     val jobPersistence: JobPersistence = RoomJobPersistence(this)
     val publicationStore: PublicationStore = RoomPublicationStore(database, this, clock)
     val cleanupStore: CleanupStore = RoomCleanupStore(database, clock)
+    val segmentStore: DownloadSegmentStore = RoomDownloadSegmentStore(database, clock)
 
     suspend fun loadCache(): CacheLoadReport {
         val entities = withContext(Dispatchers.IO) { database.jobDao().all() }
@@ -228,6 +229,7 @@ internal class RoomStorageRepository(
             if (unresolved || providerCleanup) {
                 continue
             }
+            database.downloadSegmentDao().deleteForJob(jobId)
             database.publicationOutputDao().deleteForJob(jobId)
             database.publicationBatchDao().deleteForJob(jobId)
             database.attemptDao().deleteForJob(jobId)
@@ -561,13 +563,23 @@ private class RoomJobPersistence(
 
     override fun cachedJobs(): List<DownloadJob> = repository.cachedJobs()
 
-    override fun save(jobs: List<DownloadJob>, pinnedJobIds: Set<String>): JobStoreSaveResult =
-        runBlocking(Dispatchers.IO) { repository.saveJobs(jobs, pinnedJobIds) }
+    override fun save(jobs: List<DownloadJob>, pinnedJobIds: Set<String>): JobStoreSaveResult {
+        RoomBlockingIoGuard.assertNotMainThread("RoomJobPersistence.save")
+        return runBlocking(Dispatchers.IO) { repository.saveJobs(jobs, pinnedJobIds) }
+    }
 
-    override fun deleteJobs(jobIds: Collection<String>): Boolean =
-        runBlocking(Dispatchers.IO) { repository.deleteJobs(jobIds) }
+    override fun deleteJobs(jobIds: Collection<String>): Boolean {
+        RoomBlockingIoGuard.assertNotMainThread("RoomJobPersistence.deleteJobs")
+        return runBlocking(Dispatchers.IO) { repository.deleteJobs(jobIds) }
+    }
 
-    override fun clearTerminal(): Boolean = runBlocking(Dispatchers.IO) { repository.clearTerminal() }
+    override fun clearTerminal(): Boolean {
+        RoomBlockingIoGuard.assertNotMainThread("RoomJobPersistence.clearTerminal")
+        return runBlocking(Dispatchers.IO) { repository.clearTerminal() }
+    }
 
-    override fun clearAll(): Boolean = runBlocking(Dispatchers.IO) { repository.clearAll() }
+    override fun clearAll(): Boolean {
+        RoomBlockingIoGuard.assertNotMainThread("RoomJobPersistence.clearAll")
+        return runBlocking(Dispatchers.IO) { repository.clearAll() }
+    }
 }

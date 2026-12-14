@@ -82,6 +82,8 @@ data class MediaCandidate(
     var lifecycle: CandidateLifecycle = CandidateLifecycle.OBSERVED,
     var nuisanceScore: Int = 0,
     var requiredHeaders: MutableMap<String, String> = mutableMapOf(),
+    var withheldHeaderCount: Int = 0,
+    var pageTitle: String = "",
     var evidence: MutableList<CandidateEvidence> = mutableListOf(),
     var rankScore: Double = 0.0,
     var confidenceExplanation: List<String> = emptyList(),
@@ -184,6 +186,8 @@ data class HandoffBundle(
     val observedContentType: String = "",
     val expectedDurationSeconds: Double = 0.0,
     val withheldHeaderCount: Int = 0,
+    val scopedTransferHeaders: Map<String, String> = emptyMap(),
+    val pageTitle: String = "",
 ) {
     /**
      * Return metadata safe for logging. Never includes secret fields.

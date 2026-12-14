@@ -30,14 +30,17 @@ internal object DownloadRequestFactory {
         request: DownloadRequest,
         hasFailure: Boolean,
         cancelled: Boolean,
-    ): Boolean = hasFailure && request.resolvedMediaUrl == null && !cancelled
+        allowResolvedRefresh: Boolean = false,
+    ): Boolean = hasFailure && (request.resolvedMediaUrl == null || allowResolvedRefresh) && !cancelled
 
     internal fun browserFallbackRequest(
         request: DownloadRequest,
         mediaUrl: String,
         headers: Map<String, String>,
+        pageTitle: String = request.browserTabTitle,
     ): DownloadRequest {
         require(CustomCommandPolicy.isHttpUrl(mediaUrl)) { "Browser fallback candidate must be a valid http or https URL." }
+        val cleanTabTitle = GeckoMediaBridge.sanitizeTextField(pageTitle, GeckoMediaBridge.MAX_TITLE_CHARS)
         return request.copy(
             // Keep the public page as the job's user-facing source. The private candidate is only
             // an internal transfer input and must not inherit custom command/header state.
@@ -49,8 +52,10 @@ internal object DownloadRequestFactory {
             origin = "",
             customHeaders = emptyMap(),
             resolvedMediaUrl = mediaUrl,
-            resolvedHeaders = headers,
+            resolvedHeaders = HeaderValidation.sanitizeHeaders(headers, allowedSessionOnly = true, stripTransportControlledHeaders = true),
             resolvedHeadersOrigin = HeaderValidation.originOf(mediaUrl).orEmpty(),
+            fromBrowserFallback = true,
+            browserTabTitle = cleanTabTitle.ifBlank { request.browserTabTitle },
         )
     }
 
@@ -88,14 +93,34 @@ internal object DownloadRequestFactory {
             .takeIf { it.size == 2 }?.let { addOption(it[0], it[1]) }
     }
 
-    fun info(request: DownloadRequest, youtube: YouTubeContext? = null): YoutubeDLRequest =
+    fun info(
+        request: DownloadRequest,
+        youtube: YouTubeContext? = null,
+        cookieJarFile: File? = null,
+        cookieJarRoot: File? = null,
+        egressProxyUrl: String? = null,
+    ): YoutubeDLRequest =
         YoutubeDLRequest(request.resolvedMediaUrl ?: request.url).apply {
+            addOption("--ignore-config")
+            addOption("--no-update")
             addOption("--no-warnings")
             addOption("--legacy-server-connect")
             if (!request.isPlaylist) addOption("--no-playlist")
             applyCacheDir(this)
+            addEgressProxy(egressProxyUrl)
+            addCookieJar(cookieJarFile)
             addSessionContext(request)
             addYouTubeContext(request, youtube)
+        }.also { builtRequest ->
+            val validation = CustomCommandPolicy.validateAssembledCommand(
+                argv = builtRequest.buildCommand(),
+                expectedUrls = listOf(request.resolvedMediaUrl ?: request.url),
+                trustedSessionHeaders = trustedSessionHeaderPairs(request),
+                expectedCookieJarDirectory = cookieJarRoot ?: cookieJarFile?.parentFile,
+                allowedProxyUrl = egressProxyUrl,
+                allowedCookieFiles = setOfNotNull(youtube?.cookieFile),
+            )
+            require(validation == null) { validation.orEmpty() }
         }
 
     /**
@@ -108,8 +133,15 @@ internal object DownloadRequestFactory {
      * socket or a broken extractor retry loop must fail with a useful state instead of
      * occupying the single preflight slot until the outer deadline.
      */
-    fun sizeEstimate(request: DownloadRequest): YoutubeDLRequest =
+    fun sizeEstimate(
+        request: DownloadRequest,
+        cookieJarFile: File? = null,
+        cookieJarRoot: File? = null,
+        egressProxyUrl: String? = null,
+    ): YoutubeDLRequest =
         YoutubeDLRequest(request.resolvedMediaUrl ?: request.url).apply {
+            addOption("--ignore-config")
+            addOption("--no-update")
             addOption("--no-warnings")
             addOption("--simulate")
             addOption("--dump-single-json")
@@ -128,19 +160,33 @@ internal object DownloadRequestFactory {
                 addOption("--no-playlist")
             }
             if (request.customArguments.none { it == "--no-cache-dir" }) applyCacheDir(this)
+            addEgressProxy(egressProxyUrl)
+            addCookieJar(cookieJarFile)
             addSessionContext(request)
             if (request.resolvedMediaUrl != null) {
                 val effectiveHeaders = HeaderValidation.resolveEffectiveHeaders(request)
                 if (effectiveHeaders.keys.none { it.equals("User-Agent", true) }) {
                     addOption("--user-agent", DESKTOP_USER_AGENT)
                 }
-                if (effectiveHeaders.keys.none { it.equals("Referer", true) }) {
+                if (effectiveHeaders.keys.none { it.equals("Referer", true) } &&
+                    !(request.resolvedMediaUrl.startsWith("http://", ignoreCase = true) && request.url.startsWith("https://", ignoreCase = true))
+                ) {
                     addOption("--referer", request.url)
                 }
             }
             if (request.customArguments.isNotEmpty()) {
-                addCommands(safeCustomArguments(request).take(40))
+                addCommands(safeCustomArguments(request))
             }
+        }.also { builtRequest ->
+            val validation = CustomCommandPolicy.validateAssembledCommand(
+                argv = builtRequest.buildCommand(),
+                expectedUrls = listOf(request.resolvedMediaUrl ?: request.url),
+                trustedSessionHeaders = trustedSessionHeaderPairs(request),
+                expectedCookieJarDirectory = cookieJarRoot ?: cookieJarFile?.parentFile,
+                allowedProxyUrl = egressProxyUrl,
+                allowedCookieFiles = setOfNotNull(youtube?.cookieFile),
+            )
+            require(validation == null) { validation.orEmpty() }
         }
 
     /**
@@ -166,8 +212,18 @@ internal object DownloadRequestFactory {
                 index += 2
                 continue
             }
+            if ((argument == "--cookies" || argument == "--proxy") && index + 1 < args.size) {
+                result += argument
+                result += "<redacted>"
+                index += 2
+                continue
+            }
             if (argument.startsWith("--add-header=")) {
                 result += "--add-header=" + redactHeader(argument.removePrefix("--add-header="))
+            } else if (argument.startsWith("--cookies=")) {
+                result += "--cookies=<redacted>"
+            } else if (argument.startsWith("--proxy=")) {
+                result += "--proxy=<redacted>"
             } else {
                 result += argument
             }
@@ -189,17 +245,30 @@ internal object DownloadRequestFactory {
         stagingDirectory: File,
         includeSubtitles: Boolean = true,
         youtube: YouTubeContext? = null,
+        useLoadInfoJsonFile: File? = null,
+        writeInfoJson: Boolean = false,
+        cookieJarFile: File? = null,
+        cookieJarRoot: File? = null,
+        egressProxyUrl: String? = null,
     ): YoutubeDLRequest {
         val options = job.request
         val source = options.resolvedMediaUrl ?: options.url
         if (!options.commandTemplateId.isNullOrBlank()) {
-            return customCommand(job, stagingDirectory)
+            return customCommand(job, stagingDirectory, egressProxyUrl = egressProxyUrl)
         }
         return YoutubeDLRequest(source).apply {
+            addOption("--ignore-config")
+            addOption("--no-update")
             addOption("--newline")
             addOption("--progress")
             addOption("--no-mtime")
+            addOption("--continue")
             addOption("--no-overwrites")
+            if (useLoadInfoJsonFile != null && useLoadInfoJsonFile.isFile) {
+                addOption("--load-info-json", useLoadInfoJsonFile.absolutePath)
+            } else if (writeInfoJson) {
+                addOption("--write-info-json")
+            }
             addOption("--legacy-server-connect")
             addOption("--concurrent-fragments", "4")
             addOption("--print", "before_dl:__VRKA_TITLE__%(title)s")
@@ -234,13 +303,20 @@ internal object DownloadRequestFactory {
                     val bitrate = options.mp3Bitrate.coerceIn(128, 320)
                     addOption("--audio-quality", "${bitrate}K")
                 }
-                if (options.embedThumbnail && options.audioFormat != AudioFormat.WAV) addOption("--embed-thumbnail")
+                if (options.embedThumbnail && options.audioFormat != AudioFormat.WAV) {
+                    addOption("--embed-thumbnail")
+                    addOption("--convert-thumbnails", "jpg")
+                }
             } else {
                 addOption("-f", formatSelectorFor(options))
                 if (options.prefer60Fps) {
                     addOption("-S", "res,fps")
                 }
                 addOption("--merge-output-format", "mp4")
+                if (options.embedThumbnail) {
+                    addOption("--embed-thumbnail")
+                    addOption("--convert-thumbnails", "jpg")
+                }
             }
 
             if (options.embedMetadata) addOption("--embed-metadata")
@@ -287,24 +363,44 @@ internal object DownloadRequestFactory {
             }
 
             if (options.customArguments.none { it == "--no-cache-dir" }) applyCacheDir(this)
+            addEgressProxy(egressProxyUrl)
+            addCookieJar(cookieJarFile)
             val effectiveHeaders = HeaderValidation.resolveEffectiveHeaders(options)
             if (options.resolvedMediaUrl != null) {
                 if (effectiveHeaders.keys.none { it.equals("User-Agent", true) }) {
                     addOption("--user-agent", DESKTOP_USER_AGENT)
                 }
-                if (effectiveHeaders.keys.none { it.equals("Referer", true) }) {
+                if (effectiveHeaders.keys.none { it.equals("Referer", true) } &&
+                    !(source.startsWith("http://", ignoreCase = true) && options.url.startsWith("https://", ignoreCase = true))
+                ) {
                     addOption("--referer", options.url)
                 }
             }
             addSessionContext(options)
             addYouTubeContext(options, youtube)
             if (options.customArguments.isNotEmpty()) {
-                addCommands(safeCustomArguments(options).take(40))
+                addCommands(safeCustomArguments(options))
             }
+        }.also { builtRequest ->
+            val validation = CustomCommandPolicy.validateAssembledCommand(
+                argv = builtRequest.buildCommand(),
+                expectedUrls = listOf(source),
+                expectedStagingDirectory = stagingDirectory,
+                requireNoPlaylist = !options.isPlaylist,
+                trustedSessionHeaders = trustedSessionHeaderPairs(options),
+                expectedCookieJarDirectory = cookieJarRoot ?: cookieJarFile?.parentFile ?: stagingDirectory,
+                allowedProxyUrl = egressProxyUrl,
+                allowedCookieFiles = setOfNotNull(youtube?.cookieFile),
+            )
+            require(validation == null) { validation.orEmpty() }
         }
     }
 
-    internal fun customCommand(job: DownloadJob, stagingDirectory: File): YoutubeDLRequest {
+    internal fun customCommand(
+        job: DownloadJob,
+        stagingDirectory: File,
+        egressProxyUrl: String? = null,
+    ): YoutubeDLRequest {
         val options = job.request
         require(CustomCommandPolicy.isHttpUrl(options.url)) { "The custom-command URL must be a valid http or https URL." }
         val validation = CustomCommandPolicy.validateTemplate(
@@ -313,17 +409,36 @@ internal object DownloadRequestFactory {
         )
         require(validation == null) { validation.orEmpty() }
 
+        val forceNoPlaylist = CustomCommandPolicy.shouldForceNoPlaylist(options)
         val outputTemplate = "%(playlist_index|0)03d-%(title).96B.%(ext)s"
         return YoutubeDLRequest(listOf(options.url)).apply {
             addOption("--ignore-config")
+            addOption("--no-update")
             addOption("--no-mtime")
             addOption("--no-overwrites")
-            addOption("-o", File(stagingDirectory, outputTemplate).absolutePath)
+            if (forceNoPlaylist) addOption("--no-playlist")
+            addEgressProxy(egressProxyUrl)
             addOption("--print", "before_dl:__VRKA_TITLE__%(title)s")
             addCommands(options.commandTemplateArguments)
-            // VRKA-owned output/progress settings are appended after user arguments.
-            addOption("--newline")
-            addOption("--progress")
+            // VRKA-owned progress and staging output are appended last before the target URL.
+            addCommands(
+                listOf(
+                    "--newline",
+                    "--progress",
+                    "-o",
+                    File(stagingDirectory, outputTemplate).absolutePath,
+                ),
+            )
+        }.also { builtRequest ->
+            val assembledError = CustomCommandPolicy.validateAssembledCommand(
+                argv = builtRequest.buildCommand(),
+                expectedUrls = listOf(options.url),
+                expectedStagingDirectory = stagingDirectory,
+                requireNoPlaylist = forceNoPlaylist,
+                requireOutputLast = true,
+                allowedProxyUrl = egressProxyUrl,
+            )
+            require(assembledError == null) { assembledError.orEmpty() }
         }
     }
 
@@ -336,6 +451,18 @@ internal object DownloadRequestFactory {
             .distinct()
             .toList()
 
+    private fun YoutubeDLRequest.addCookieJar(cookieJarFile: File?) {
+        if (cookieJarFile != null) {
+            addOption("--cookies", cookieJarFile.absolutePath)
+        }
+    }
+
+    private fun YoutubeDLRequest.addEgressProxy(proxyUrl: String?) {
+        if (!proxyUrl.isNullOrBlank()) {
+            addOption("--proxy", proxyUrl)
+        }
+    }
+
     private fun YoutubeDLRequest.addSessionContext(request: DownloadRequest) {
         val effectiveHeaders = HeaderValidation.resolveEffectiveHeaders(request)
         effectiveHeaders.forEach { (name, value) ->
@@ -343,71 +470,14 @@ internal object DownloadRequestFactory {
         }
     }
 
-    internal fun safeCustomArguments(request: DownloadRequest): List<String> {
-        val optionsWithValues = setOf(
-            "-f",
-            "--format",
-            "--audio-format",
-            "--audio-quality",
-            "--merge-output-format",
-            "--remux-video",
-            "--recode-video",
-            "--impersonate",
-        )
-        val flags = setOf("-x", "--extract-audio")
-        val args = request.customArguments
-        val result = mutableListOf<String>()
-        var index = 0
-        while (index < args.size) {
-            val argument = args[index]
-            if (argument.isEmpty() || argument.any { it == '\u0000' || it == '\r' || it == '\n' }) {
-                index++
-                continue
-            }
-            val hasEquals = '=' in argument
-            val optionLower = argument.substringBefore('=').lowercase(Locale.ROOT)
-            val isAttachedShortHeader = optionLower.startsWith("-h") && optionLower.length > 2
-            when {
-                isAttachedShortHeader -> index++
-                CustomCommandPolicy.isBlockedOption(optionLower) || optionLower.contains("impersonate") -> {
-                    if (!hasEquals && (CustomCommandPolicy.isBlockedValueOption(optionLower) || optionLower == "--impersonate")) {
-                        index += 2
-                    } else {
-                        index++
-                    }
-                }
-                optionLower in optionsWithValues -> {
-                    index += if (hasEquals) 1 else 2
-                }
-                optionLower in flags -> index++
-                CustomCommandPolicy.isHeaderOption(optionLower) -> {
-                    if (hasEquals) {
-                        if (!CustomCommandPolicy.containsUnsafeTemplateHeader(argument.substringAfter('='))) {
-                            result += argument
-                        }
-                        index++
-                    } else {
-                        val next = args.getOrNull(index + 1)
-                        if (next != null &&
-                            next.none { it == '\u0000' || it == '\r' || it == '\n' } &&
-                            !CustomCommandPolicy.containsUnsafeTemplateHeader(next)
-                        ) {
-                            result += argument
-                            result += next
-                            index += 2
-                        } else {
-                            index += if (next != null && !next.startsWith('-')) 2 else 1
-                        }
-                    }
-                }
-                else -> {
-                    result += argument
-                    index++
-                }
-            }
-        }
-        return result
-    }
+    private fun trustedSessionHeaderPairs(request: DownloadRequest): Set<String> =
+        HeaderValidation.resolveEffectiveHeaders(request)
+            .entries
+            .map { (name, value) -> "$name:$value" }
+            .toSet()
+
+    internal fun safeCustomArguments(request: DownloadRequest): List<String> =
+        CustomCommandPolicy.filterCustomArguments(request.customArguments, maxTokens = 40)
 
     fun buildVideoFormat(height: Int?, prefer60Fps: Boolean): String {
         val heightFilter = if (height != null && height > 0) "[height<=$height]" else ""

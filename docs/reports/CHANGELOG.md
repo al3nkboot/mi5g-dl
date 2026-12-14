@@ -2,6 +2,43 @@
 
 Notable changes for **VRKA Android** (`com.mvrk.vrka`). For full checksums, OpenPGP manifests, and test logs, see [RELEASE_EVIDENCE.md](RELEASE_EVIDENCE.md).
 
+## [5.3.0] - 2026-12-07
+
+### What's New
+- **More reliable Browser Fallback:** Improved media candidate handling and reliability, using the browser page title for filenames when extracted stream URLs use generic playlist names, with stricter target validation and origin-scoped credential handling.
+- **Smoother download notifications and pause behavior:** Prevented duplicate Live Alert and Classic notifications for a single download, kept progress bars and percentages stable while paused, and prevented stale callbacks from switching a paused download back to active.
+- **Safer direct HTTP transfer handling:** Added adaptive concurrency control for eligible direct HTTP downloads while retaining bounded and resumable transfer limits.
+- **Android 16 KB page-size compatibility:** Rebuilt bundled WebP native libraries with 16 KB ELF alignment and verified full ELF and package alignment across top-level and nested native archives.
+- **Updated bundled components:** Updated bundled `yt-dlp` (`2026.12.06`) and `uBlock Origin` (`1.77.4`), strengthened component update validation before acceptance, and prevented runtime refreshes from overwriting newer extracted runtimes.
+- **Security, dependency, and diagnostic fixes:** Tightened origin-scoped cookie and credential isolation, bounded updater and extension-bridge inputs, hardened private file replacement and strict checksum verification, and fixed `DiagnosticStore` initialization so early failure records persist reliably.
+
+### Upgrade Notes
+- Official `v5.2.0`, `v5.1.5`, `v5.1.4`, `v5.1.3`, and `v5.1.2` installations upgrade in-place via **Settings -> About -> Check Now** or by installing `VRKA-Android-v5.3.0.apk` without uninstalling (Queue, History, Settings, and custom templates are preserved).
+- Installations on `v5.0.2` or older require the one-time `v5.1.2` bridge update first.
+
+## [5.2.0] - 2026-12-01
+
+Major reliability, Browser Fallback resilience, Android 16 Live Alerts, security hardening, and UI overhaul release (`com.mvrk.vrka`, `versionCode 50200`).
+
+### Highlights
+- **Browser Fallback reliability:** Improved stream detection and multi-candidate failover across direct, HLS, and DASH streams, with clearer interactive challenge prompts, truthful failure reporting, fixed `uBlock Origin` checks, and stricter header/redirect isolation.
+- **Pause, resume & faster direct downloads:** Added persistent pause/resume queue state, overlap integrity checks, encrypted temporary fallback candidate state, one-shot expired-link refresh, and multi-connection HTTP acceleration (`1`–`16`, default `8`) strictly for eligible direct links with sequential fallback to `yt-dlp`.
+- **Android 16 Live Alerts & transient banner:** Added promoted ongoing Live Alert notifications on Android 16 (API 36+) alongside Classic mode (one notification per download), a readiness card with one-tap permission fixes in Settings, and a 5-second dismissible download strip outside the Queue tab.
+- **Redesigned Settings & verified component updates:** Consolidated Settings into a searchable 10-section hub with Light, Dark, AMOLED, and System themes, `Space Mono` or System font, 14 locales (including Arabic RTL), sequential verified **Update All** (`yt-dlp` and `uBlock Origin` only), and an adaptive **Component Versions** view in About.
+- **Cover art & faster saving:** Enabled JPG cover-art thumbnail embedding on video and non-WAV audio downloads by default, faster `FileChannel.transferTo` MediaStore export with upfront storage checks, and smoother **Processing** / **Saving to Downloads** progress reporting.
+- **Security & supply-chain hardening:** Replaced the custom command blocklist with a canonical option allowlist, added real-path UUID staging confinement, gated optional custom `yt-dlp` builds behind SHA-256 verification, and pinned Gradle wrapper SHA-256 verification.
+
+### Components
+- **GeckoView (`arm64-v8a`):** `159.0.20261022150525` -> `161.0.20261118180411`
+- **youtubedl-android / FFmpeg:** `0.18.1` (`FFmpeg 7.1.1`)
+- **Stock `yt-dlp` (bundled):** `2026.08.19` (updatable in-app via verified component updater)
+- **uBlock Origin (bundled):** `1.74.0` (updatable in-app via verified component updater)
+
+### Upgrade Notes
+- Official `v5.1.5`, `v5.1.4`, `v5.1.3`, and `v5.1.2` installations upgrade in-place via **Settings -> About -> Check Now** or by installing `VRKA-Android-v5.2.0.apk` without uninstalling.
+- Installs on `v5.0.2` or older still require a one-time manual install of `VRKA-Android-v5.1.2.apk` first.
+
+
 ## [5.1.5] - 2026-11-13
 
 Production release adding playlist child-job expansion, composite playlist selection dialogs, hardened MediaStore publication and recovery, in-app updater compatibility for current versions, Download page PNG wordmark branding, Android 16 download notifications, and queue and deletion reliability fixes (`versionCode 50105`, `com.mvrk.vrka`).

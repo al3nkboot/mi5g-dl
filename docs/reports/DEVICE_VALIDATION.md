@@ -1,5 +1,16 @@
 # Device Validation & Subsystem Verification Record — VRKA Android
 
+## v5.2.0 physical-device & hardware status
+
+Validation date: 2026-12-01. Scope: `release/5.2.0` (`versionCode = 50200`, `versionName = "5.2.0"`, package `com.mvrk.vrka`). Historical `v5.1.5`..`v5.1.1` records below are preserved unchanged.
+
+- **Target Device Hardware:** Physical **OnePlus 11 5G** (`CPH2447`) running official **Android 16** (`SDK 36`, `arm64-v8a`).
+- **Maintainer-Reported Physical Device Validation (`devRelease`, Round 9 & earlier rounds):**
+  - Maintainer tested Round 9 `devRelease` on physical hardware and confirmed the application works well, including successful end-to-end Browser Fallback downloads on both previously failing target behaviors restored in Round 8.
+  - Prior physical `devRelease` install checks (`adb install -r`, `versionCode=50200`, `versionName=5.2.0`) confirmed clean cold launch (`0` crash logcat entries), Android 16 `POST_PROMOTED_NOTIFICATIONS` readiness, `vrka_downloads`/`vrka_live_alerts` channel separation, and `uBlock Origin` private GeckoView readiness on hardware.
+- **Scope Boundary & Pending Owner Checks:**
+  - Engineering release-preparation agents did not run `connectedDebugAndroidTest` on a connected phone or execute an interactive production `v5.1.5 -> v5.2.0` upgrade on device; automated `connectedDebugAndroidTest` instrumentation on hardware remains separate from host unit/lint/build verification, and physical `v5.1.5 -> v5.2.0` in-place production APK upgrade verification belongs to maintainer release signoff.
+
 ## v5.1.5 physical hardware & device instrumentation verification
 
 Validation date: 2026-11-13. Scope: local uncommitted `v5.1.5` remediation tree (`50105` / `"5.1.5"`) starting from commit `61b0fe4f037448756e0f87cf09cd60095e2d60da`.
@@ -151,7 +162,7 @@ Subsystem testing is classified into seven rigorous categories:
      - Downloaded *Big Buck Bunny* in Audio mode (MP3, 320 kbps), successfully publishing the `25.7 MiB` MP3 file to `Downloads/VRKA`.
   6. **Queue & Multi-Task Sequential Concurrency**:
      - Verified multi-job queue operation where *Tears of Steel* transferred actively at `8.72 MiB/s` (`148.0 MiB / ~171.9 MiB`) while subsequent jobs remained properly queued.
-  7. **MissAV Stream Classification (Neutral Media Stage)**:
+  7. **Stream Classification (Neutral Media Stage)**:
      - Under live testing with ambiguous/muxed media streams where earlier versions incorrectly reported "Downloading audio", the active transfer correctly displayed the neutral `"Downloading media"` stage.
   8. **Clean Full-Resolution Screenshots**:
      - High-resolution physical UI verification performed on physical OnePlus 11.

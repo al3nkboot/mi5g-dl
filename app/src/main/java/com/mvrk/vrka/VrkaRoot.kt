@@ -4,6 +4,7 @@ import androidx.compose.ui.res.stringResource
 import java.util.UUID
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -47,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.graphicsLayer
@@ -65,11 +67,14 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
+import com.mvrk.vrka.engine.EngineDownloadState
 import com.mvrk.vrka.ui.AppUpdateDialog
 import com.mvrk.vrka.update.AppUpdateCheckState
 import com.mvrk.vrka.update.AppReleaseInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun VrkaRoot(
@@ -79,6 +84,17 @@ fun VrkaRoot(
 ) {
     val context = LocalContext.current
     val openSettingsToken by openSettingsRequests.collectAsStateWithLifecycle()
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    val storagePreparingMsg = stringResource(R.string.storage_preparing)
+    val storageUnavailableMsg = stringResource(R.string.storage_unavailable)
+    val storageRecoveryPartialMsg = stringResource(R.string.storage_recovery_partial)
+    val playlistLoadFailedMsg = stringResource(R.string.playlist_load_failed)
+    val historyRecordRetainedMsg = stringResource(R.string.history_record_retained_recovery)
+    val historyDeleteFileRetainedMsg = stringResource(R.string.history_delete_file_retained_recovery)
+    val historySomeRecordsRetainedMsg = stringResource(R.string.history_some_records_retained_recovery)
+    val historySomeFilesRetainedMsg = stringResource(R.string.history_some_files_retained_recovery)
+    val historyRecordsPendingMsg = stringResource(R.string.history_records_pending_recovery)
+    val cleanupRetryFailedMsg = stringResource(R.string.cleanup_retry_failed)
     val jobs by manager.jobs.collectAsStateWithLifecycle()
     val storageStatus by manager.storageStatus.collectAsStateWithLifecycle()
     val historyPager = remember(manager) { manager.historyPager() }
@@ -96,6 +112,7 @@ fun VrkaRoot(
     val deadLetterCleanupTasks by manager.deadLetterCleanupTasks.collectAsStateWithLifecycle()
     val appUpdateCheckState by manager.appUpdateManager.checkState.collectAsStateWithLifecycle()
     val appUpdateDownloadState by manager.appUpdateManager.downloadState.collectAsStateWithLifecycle()
+    val componentStatuses by manager.componentUpdateManager.components.collectAsStateWithLifecycle()
     val startupUpdateDialogData by manager.componentUpdateManager.startupUpdateDialogData.collectAsStateWithLifecycle()
     val destinations = remember { VrkaDestination.entries }
     val pagerState = rememberPagerState(
@@ -108,14 +125,14 @@ fun VrkaRoot(
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(storageStatus) {
         when (storageStatus.readiness.name) {
-            "INITIALIZING", "MIGRATING" -> snackbar.showSnackbar("Preparing local storage")
+            "INITIALIZING", "MIGRATING" -> snackbar.showSnackbar(storagePreparingMsg)
             "MIGRATION_FAILED", "STORAGE_FAILED" -> snackbar.showSnackbar(
-                storageStatus.message.ifBlank { "Local storage is unavailable" },
+                storageStatus.message.ifBlank { storageUnavailableMsg },
             )
             else -> {
                 if (storageStatus.partialReadiness) {
                     snackbar.showSnackbar(
-                        storageStatus.message.ifBlank { "Some history records require storage recovery" },
+                        storageStatus.message.ifBlank { storageRecoveryPartialMsg },
                     )
                 }
             }
@@ -124,8 +141,15 @@ fun VrkaRoot(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        manager.appUpdateManager.checkForUpdate(isManual = false)
-        manager.componentUpdateManager.performStartupCheckIfNeeded(settings.updatePreference)
+        val loaded = manager.settingsRepository.awaitLatest()
+        manager.appUpdateManager.checkForUpdate(
+            isManual = false,
+            frequencyOverride = loaded.updateCheckFrequency,
+        )
+        manager.componentUpdateManager.performStartupCheckIfNeeded(
+            channel = loaded.updatePreference,
+            frequency = loaded.updateCheckFrequency,
+        )
     }
 
     suspend fun executeEnqueue(request: DownloadRequest, estimate: SizeEstimate?) {
@@ -148,42 +172,94 @@ fun VrkaRoot(
                         playlistItemCount = item.playlistItemCount,
                         playlistItemId = item.playlistItemId,
                         playlistGroupId = playlistGroupId,
+                        playlistTitle = item.playlistTitle,
                     ) to item.estimate
                 }
-                when (val result = manager.enqueueBatch(batchItems, playlistGroupId)) {
+                when (val result = withContext(Dispatchers.IO) { manager.enqueueBatch(batchItems, playlistGroupId) }) {
                     is BatchEnqueueResult.Rejected -> snackbar.showSnackbar(result.message)
                     is BatchEnqueueResult.Accepted -> {}
                 }
                 return
             } else {
-                snackbar.showSnackbar("Unable to load playlist items. Please check network connection.")
+                snackbar.showSnackbar(playlistLoadFailedMsg)
                 return
             }
         }
-        val result = manager.enqueue(targetReq, estimate)
+        val result = withContext(Dispatchers.IO) { manager.enqueue(targetReq, estimate) }
         if (result is EnqueueResult.Rejected) {
             snackbar.showSnackbar(result.message)
         }
     }
 
+    val notificationsOffMsg = stringResource(R.string.snackbar_notifications_off)
+    val turnOnLabel = stringResource(R.string.btn_turn_on)
+    val readinessSource = remember(context) { AndroidNotificationReadinessSource(context) }
+    var permissionRequestedThisSession by remember { mutableStateOf(false) }
+
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) {
+    ) { granted ->
+        permissionRequestedThisSession = true
+        scope.launch {
+            manager.settingsRepository.setNotificationPermissionAsked(true)
+        }
         pendingDownload?.let {
             scope.launch { executeEnqueue(it.request, it.estimate) }
         }
         pendingDownload = null
         pendingAppUpdate?.let(manager.appUpdateManager::downloadAndInstall)
         pendingAppUpdate = null
+        if (!granted) {
+            scope.launch {
+                val action = snackbar.showSnackbar(
+                    message = notificationsOffMsg,
+                    actionLabel = turnOnLabel,
+                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                )
+                if (action == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                    val latest = readinessSource.evaluateReadiness(
+                        permissionAsked = true,
+                        preference = settings.downloadAlertStyle,
+                    )
+                    if (latest.action == AlertReadinessAction.OPEN_LIVE_ALERT_SETTINGS ||
+                        latest.action == AlertReadinessAction.OPEN_CHANNEL_SETTINGS
+                    ) {
+                        DownloadNotifications.openSettingsForReadiness(
+                            context = context,
+                            readiness = latest,
+                            preference = settings.downloadAlertStyle,
+                            source = readinessSource,
+                        )
+                    } else {
+                        DownloadNotifications.openSettingsSafely(
+                            context,
+                            DownloadNotifications.openAppNotificationSettingsIntent(context),
+                        )
+                    }
+                }
+            }
+        }
     }
 
-    fun enqueue(request: DownloadRequest, estimate: SizeEstimate?) {
-        val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    fun shouldAskNotificationsOnStart(): Boolean {
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        if (needsPermission) {
+            ) == PackageManager.PERMISSION_GRANTED
+        return NotificationPermissionPolicy.shouldAskAutomaticallyOnDownload(
+            sdkInt = Build.VERSION.SDK_INT,
+            notificationsGranted = granted,
+            permissionAsked = settings.notificationPermissionAsked || permissionRequestedThisSession,
+        )
+    }
+
+    fun enqueue(request: DownloadRequest, estimate: SizeEstimate?) {
+        if (shouldAskNotificationsOnStart()) {
+            permissionRequestedThisSession = true
+            scope.launch {
+                manager.settingsRepository.setNotificationPermissionAsked(true)
+            }
             pendingDownload = PendingDownload(request, estimate)
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
@@ -199,12 +275,11 @@ fun VrkaRoot(
     val enqueueFailedMessage = stringResource(R.string.snackbar_enqueue_failed)
 
     fun downloadAppUpdate(release: AppReleaseInfo) {
-        val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        if (needsPermission) {
+        if (shouldAskNotificationsOnStart()) {
+            permissionRequestedThisSession = true
+            scope.launch {
+                manager.settingsRepository.setNotificationPermissionAsked(true)
+            }
             pendingAppUpdate = release
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
@@ -212,7 +287,29 @@ fun VrkaRoot(
         }
     }
 
-    val activeJob = jobs.firstOrNull { !it.state.isTerminal }
+    val stripActiveJobs = remember(jobs) { selectStripActiveJobs(jobs) }
+    val stripJobSignature = remember(jobs) { jobs.map { it.id to it.state } }
+    val primaryActiveJob = stripActiveJobs.firstOrNull()
+    val stripController = rememberSaveable(saver = TransientDownloadStripSaver) {
+        TransientDownloadStripController()
+    }
+    LaunchedEffect(destination, stripJobSignature) {
+        stripController.onSnapshot(destination, jobs)
+    }
+    val isQueueTab = destination == VrkaDestination.QUEUE
+    val hasActiveStripJobs = stripActiveJobs.isNotEmpty()
+    val stripVisible = stripController.visible
+    val stripRevealEpoch = stripController.revealEpoch
+    LaunchedEffect(stripVisible, stripRevealEpoch, isQueueTab, hasActiveStripJobs) {
+        if (!stripVisible || isQueueTab || !hasActiveStripJobs) return@LaunchedEffect
+        val remainingMs = stripController.remainingTimeoutMs(stripRevealEpoch)
+        if (remainingMs <= 0L) {
+            stripController.onTimeoutElapsed(stripRevealEpoch)
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(remainingMs)
+        stripController.onTimeoutElapsed(stripRevealEpoch)
+    }
 
     androidx.compose.runtime.SideEffect {
         android.util.Log.d("VrkaNavPerf", "VrkaRoot destination committed: ${destination.name}")
@@ -248,11 +345,11 @@ fun VrkaRoot(
                     val activeJobs = remember(jobs) { jobs.filterNot { it.state.isTerminal } }
                     val historyJobs = remember(jobs) { jobs.filter { it.state.isTerminal } }
 
-                    val handleEnqueue = remember(scope, snackbar) {
+                    val handleEnqueue = remember(scope, snackbar, enqueueFailedMessage) {
                         { request: DownloadRequest, estimate: SizeEstimate? ->
                             runCatching { enqueue(request, estimate) }.onFailure { error ->
                                 pendingDownload = null
-                                val message = error.message ?: "Could not add download"
+                                val message = error.message ?: enqueueFailedMessage
                                 scope.launch { snackbar.showSnackbar(message) }
                             }
                             Unit
@@ -331,7 +428,11 @@ fun VrkaRoot(
                                         .fillMaxSize()
                                         .statusBarsPadding(),
                                     onCancel = manager::cancel,
-                                    onRetry = manager::retry,
+                                    onPause = manager::pause,
+                                    onResume = manager::resume,
+                                    onPauseAll = manager::pauseAll,
+                                    onResumeAll = manager::resumeAll,
+                                    onRetry = { id -> scope.launch { manager.retry(id) } },
                                     onOpen = manager::openOutput,
                                     onShare = manager::shareOutput,
                                     onDelete = manager::deleteJob,
@@ -350,7 +451,7 @@ fun VrkaRoot(
                                     totalJobCount = historyTotal,
                                     onLoadAllIds = { manager.allTerminalJobIds() },
                                     onCancel = manager::cancel,
-                                    onRetry = manager::retry,
+                                    onRetry = { id -> scope.launch { manager.retry(id) } },
                                     onOpen = manager::openOutput,
                                     onShare = manager::shareOutput,
                                     onDelete = manager::deleteJob,
@@ -358,7 +459,7 @@ fun VrkaRoot(
                                         scope.launch {
                                             val result = manager.deleteHistoryRecordWithResult(id)
                                             if (result.deletedRecordsCount == 0) {
-                                                snackbar.showSnackbar("History record retained for storage recovery")
+                                                snackbar.showSnackbar(historyRecordRetainedMsg)
                                             }
                                         }
                                     },
@@ -366,7 +467,7 @@ fun VrkaRoot(
                                         scope.launch {
                                             val result = manager.deleteJobWithFiles(id)
                                             if (result.failedFilesCount > 0 || result.deletedRecordsCount == 0) {
-                                                snackbar.showSnackbar("Could not delete file; History record retained for recovery")
+                                                snackbar.showSnackbar(historyDeleteFileRetainedMsg)
                                             }
                                         }
                                     },
@@ -374,7 +475,7 @@ fun VrkaRoot(
                                         scope.launch {
                                             val result = manager.deleteHistoryRecordsWithResult(ids)
                                             if (result.deletedRecordsCount < ids.size) {
-                                                snackbar.showSnackbar("Some History records were retained for storage recovery")
+                                                snackbar.showSnackbar(historySomeRecordsRetainedMsg)
                                             }
                                         }
                                     },
@@ -382,7 +483,7 @@ fun VrkaRoot(
                                         scope.launch {
                                             val result = manager.deleteJobsWithFiles(ids)
                                             if (result.failedFilesCount > 0 || result.deletedRecordsCount < ids.size) {
-                                                snackbar.showSnackbar("Some files or records could not be deleted and were retained for recovery")
+                                                snackbar.showSnackbar(historySomeFilesRetainedMsg)
                                             }
                                         }
                                     },
@@ -391,10 +492,14 @@ fun VrkaRoot(
                                             val result = manager.clearAllHistory(deleteFiles)
                                             if (result.failedFilesCount > 0) {
                                                 snackbar.showSnackbar(
-                                                    "Deleted ${result.deletedRecordsCount} record(s); ${result.failedFilesCount} file(s) retained for recovery",
+                                                    resources.getString(
+                                                        R.string.history_clear_partial_recovery,
+                                                        result.deletedRecordsCount,
+                                                        result.failedFilesCount,
+                                                    ),
                                                 )
                                             } else if (result.deletedRecordsCount == 0 && historyTotal > 0) {
-                                                snackbar.showSnackbar("History records retained for pending storage recovery")
+                                                snackbar.showSnackbar(historyRecordsPendingMsg)
                                             }
                                         }
                                     },
@@ -411,12 +516,15 @@ fun VrkaRoot(
                                     diagnostics = diagnostics,
                                     onClearDiagnostics = manager::clearDiagnostics,
                                     deadLetterCleanupTasks = deadLetterCleanupTasks,
-                                    onRetryCleanupTask = { taskId ->
-                                        scope.launch {
-                                            if (!manager.retryDeadLetterCleanup(taskId)) {
-                                                snackbar.showSnackbar("The cleanup retry could not be started")
-                                            }
+                                    onRetryAllCleanup = {
+                                        val ok = manager.retryAllPendingCleanup()
+                                        if (!ok) {
+                                            snackbar.showSnackbar(cleanupRetryFailedMsg)
                                         }
+                                        ok
+                                    },
+                                    onShowMessage = { message ->
+                                        scope.launch { snackbar.showSnackbar(message) }
                                     },
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -430,6 +538,7 @@ fun VrkaRoot(
                     hostState = snackbar,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
                         .padding(bottom = 96.dp),
                 )
 
@@ -442,7 +551,7 @@ fun VrkaRoot(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     AnimatedVisibility(
-                        visible = activeJob != null && destination != VrkaDestination.QUEUE,
+                        visible = stripVisible && primaryActiveJob != null && !isQueueTab,
                         enter = slideInVertically(
                             initialOffsetY = { it },
                             animationSpec = tween(220, easing = FastOutSlowInEasing),
@@ -455,14 +564,16 @@ fun VrkaRoot(
                             .fillMaxWidth()
                             .padding(horizontal = 24.dp, vertical = 6.dp),
                     ) {
-                        if (activeJob != null) {
+                        if (primaryActiveJob != null) {
                             ActiveDownloadStrip(
-                                job = activeJob,
+                                job = primaryActiveJob,
+                                activeJobs = stripActiveJobs,
                                 onClick = {
                                     scope.launch {
                                         pagerState.animateScrollToPage(destinations.indexOf(VrkaDestination.QUEUE))
                                     }
                                 },
+                                onDismiss = { stripController.onUserDismiss() },
                             )
                         }
                     }
@@ -507,8 +618,23 @@ fun VrkaRoot(
                 startupUpdateDialogData?.let { dialogData ->
                     com.mvrk.vrka.ui.ComponentStartupUpdateDialog(
                         dialogData = dialogData,
-                        onUpdateNow = { manager.componentUpdateManager.applyAllUpdates(settings.updatePreference) },
-                        onDismiss = manager.componentUpdateManager::dismissStartupDialog,
+                        componentStatuses = componentStatuses,
+                        onUpdateNow = {
+                            manager.componentUpdateManager.applyAllUpdates(
+                                channel = settings.updatePreference,
+                                wifiOnly = settings.updateWifiOnly,
+                            )
+                        },
+                        onRetryComponent = { id ->
+                            manager.componentUpdateManager.applyUpdate(
+                                id = id,
+                                channel = settings.updatePreference,
+                                wifiOnly = settings.updateWifiOnly,
+                            )
+                        },
+                        onDismiss = {
+                            manager.componentUpdateManager.dismissStartupDialog(snooze = true)
+                        },
                     )
                 }
 
@@ -529,6 +655,37 @@ fun VrkaRoot(
     }
 }
 
+internal enum class FallbackOverlayPromptMode {
+    VERIFICATION_REQUIRED,
+    CAPTURING_MEDIA,
+    PRESS_PLAY,
+}
+
+internal fun resolveFallbackOverlayPromptMode(
+    engineState: EngineDownloadState,
+    candidateCount: Int,
+    hasVerificationChallenge: Boolean,
+): FallbackOverlayPromptMode = when {
+    engineState == EngineDownloadState.BROWSER_INTERACTION_REQUIRED || hasVerificationChallenge ->
+        FallbackOverlayPromptMode.VERIFICATION_REQUIRED
+    candidateCount > 0 -> FallbackOverlayPromptMode.CAPTURING_MEDIA
+    else -> FallbackOverlayPromptMode.PRESS_PLAY
+}
+
+internal fun resolveFallbackOverlayStatus(
+    context: Context,
+    engineState: EngineDownloadState,
+    candidateCount: Int,
+    hasVerificationChallenge: Boolean,
+): String = when (resolveFallbackOverlayPromptMode(engineState, candidateCount, hasVerificationChallenge)) {
+    FallbackOverlayPromptMode.VERIFICATION_REQUIRED ->
+        context.getString(R.string.fallback_verification_required_prompt)
+    FallbackOverlayPromptMode.CAPTURING_MEDIA ->
+        context.getString(R.string.fallback_capturing_streams, candidateCount)
+    FallbackOverlayPromptMode.PRESS_PLAY ->
+        context.getString(R.string.fallback_press_play_prompt)
+}
+
 @Composable
 private fun FallbackInteractionOverlay(
     fallbackState: ActiveFallbackState,
@@ -537,6 +694,14 @@ private fun FallbackInteractionOverlay(
 ) {
     val session by fallbackState.engine.activeSession.collectAsStateWithLifecycle()
     val candidateCount by fallbackState.engine.candidateCount.collectAsStateWithLifecycle()
+    val engineState by fallbackState.engine.engineState.collectAsStateWithLifecycle()
+    val verificationChallenge by fallbackState.engine.verificationChallenge.collectAsStateWithLifecycle()
+    val candidatePrompt by fallbackState.engine.pendingCandidateConfirmation.collectAsStateWithLifecycle()
+
+    androidx.compose.runtime.DisposableEffect(fallbackState.engine) {
+        fallbackState.engine.setOverlayAttached(true)
+        onDispose { fallbackState.engine.setOverlayAttached(false) }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -602,7 +767,7 @@ private fun FallbackInteractionOverlay(
                                     vertical = 4.dp,
                                 ),
                                 shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-                                modifier = Modifier.height(34.dp),
+                                modifier = Modifier.heightIn(min = 40.dp),
                             ) {
                                 Text(stringResource(R.string.fallback_minimize), style = MaterialTheme.typography.labelMedium)
                             }
@@ -614,16 +779,26 @@ private fun FallbackInteractionOverlay(
                                     vertical = 4.dp,
                                 ),
                                 shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-                                modifier = Modifier.height(34.dp),
+                                modifier = Modifier.heightIn(min = 40.dp),
                             ) {
                                 Text(stringResource(R.string.fallback_cancel), style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
 
-                    val statusMessage = when {
-                        candidateCount > 0 -> "Capturing media ($candidateCount stream(s) observed)"
-                        else -> "Select server / Press Play to initiate media stream"
+                    val statusMessage = when (
+                        resolveFallbackOverlayPromptMode(
+                            engineState = engineState,
+                            candidateCount = candidateCount,
+                            hasVerificationChallenge = verificationChallenge != null,
+                        )
+                    ) {
+                        FallbackOverlayPromptMode.VERIFICATION_REQUIRED ->
+                            stringResource(R.string.fallback_verification_required_prompt)
+                        FallbackOverlayPromptMode.CAPTURING_MEDIA ->
+                            stringResource(R.string.fallback_capturing_streams, candidateCount)
+                        FallbackOverlayPromptMode.PRESS_PLAY ->
+                            stringResource(R.string.fallback_press_play_prompt)
                     }
                     Text(
                         text = statusMessage,
@@ -632,6 +807,53 @@ private fun FallbackInteractionOverlay(
                         maxLines = 2,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
                     )
+                    candidatePrompt?.let { prompt ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = if (prompt.isPrivateOrLocal) {
+                                        stringResource(R.string.fallback_private_host_prompt, prompt.host)
+                                    } else {
+                                        stringResource(R.string.fallback_cross_origin_cred_prompt, prompt.origin)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            fallbackState.engine.respondToCandidateConfirmation(
+                                                allowCandidate = !prompt.isPrivateOrLocal,
+                                                allowCredentialsCrossOrigin = false,
+                                            )
+                                        },
+                                    ) {
+                                        Text(stringResource(R.string.fallback_block_destination))
+                                    }
+                                    Button(
+                                        onClick = {
+                                            fallbackState.engine.respondToCandidateConfirmation(
+                                                allowCandidate = true,
+                                                allowCredentialsCrossOrigin = prompt.hasCredentials && !prompt.isPrivateOrLocal,
+                                            )
+                                        },
+                                    ) {
+                                        Text(stringResource(R.string.fallback_allow_once))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

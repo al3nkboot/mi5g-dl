@@ -2,7 +2,9 @@ package com.mvrk.vrka
 
 import android.content.Context
 import android.util.Log
+import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -22,6 +24,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -39,6 +43,7 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -95,6 +100,123 @@ data class StartupUpdateDialogData(
     val updates: List<ComponentUpdateItem>,
 )
 
+enum class UpdateAllUiAvailability {
+    NEED_CHECK_FIRST,
+    ALL_UP_TO_DATE,
+    CHECK_FAILED_RETRY_NEEDED,
+    READY_TO_UPDATE,
+    CHECKING,
+    UPDATING,
+}
+
+data class ComponentBatchResult(
+    val attemptedIds: List<String>,
+    val updatedIds: List<String>,
+    val failedIds: List<String>,
+    val cancelled: Boolean = false,
+    val failures: Map<String, String> = emptyMap(),
+) {
+    val isPartialFailure: Boolean
+        get() = updatedIds.isNotEmpty() && failedIds.isNotEmpty()
+}
+
+data class UpdateAllUiState(
+    val availability: UpdateAllUiAvailability,
+    val eligibleIds: List<String>,
+    val enabled: Boolean,
+    val lastBatchResult: ComponentBatchResult? = null,
+)
+
+internal sealed interface ComponentUpdateStepResult {
+    data class Succeeded(val installedVersion: String) : ComponentUpdateStepResult
+    data class Failed(val errorMessage: String) : ComponentUpdateStepResult
+    data object Cancelled : ComponentUpdateStepResult
+}
+
+internal fun interface ComponentUpdateExecutionAdapter {
+    suspend fun executeUpdate(
+        componentId: String,
+        targetVersion: String,
+        installedVersion: String,
+        channel: UpdatePreference,
+        downloadUrl: String?,
+        expectedSha256: String?,
+        wifiOnly: Boolean,
+    ): ComponentUpdateStepResult
+}
+
+internal fun isComponentEligibleForBatchUpdate(comp: ComponentStatus?): Boolean {
+    if (comp == null) return false
+    if (comp.id !in ComponentUpdateManager.UPDATABLE_COMPONENT_IDS) return false
+    if (comp.checkState != ComponentCheckState.UPDATE_AVAILABLE) return false
+    if (comp.isChecking || comp.isUpdating) return false
+    val latest = comp.latestVersion?.takeIf { it.isNotBlank() } ?: return false
+    if (comp.isChannelSwitch) return true
+    if (comp.installedVersion.isBlank() || comp.installedVersion.equals("Unknown", ignoreCase = true)) {
+        return true
+    }
+    return ComponentUpdateManager.isNewerVersion(
+        candidate = ComponentUpdateManager.cleanVersionString(latest),
+        installed = ComponentUpdateManager.cleanVersionString(comp.installedVersion),
+    )
+}
+
+internal fun resolveUpdateAllUiState(
+    componentMap: Map<String, ComponentStatus>,
+    batchState: BatchOperationState,
+    lastBatchResult: ComponentBatchResult? = null,
+): UpdateAllUiState {
+    val tracked = ComponentUpdateManager.UPDATABLE_COMPONENT_ORDER.mapNotNull { componentMap[it] }
+    if (batchState == BatchOperationState.UPDATING || tracked.any { it.isUpdating }) {
+        return UpdateAllUiState(
+            availability = UpdateAllUiAvailability.UPDATING,
+            eligibleIds = emptyList(),
+            enabled = false,
+            lastBatchResult = lastBatchResult,
+        )
+    }
+    if (batchState == BatchOperationState.CHECKING || tracked.any { it.isChecking }) {
+        return UpdateAllUiState(
+            availability = UpdateAllUiAvailability.CHECKING,
+            eligibleIds = emptyList(),
+            enabled = false,
+            lastBatchResult = lastBatchResult,
+        )
+    }
+    val eligibleIds = ComponentUpdateManager.UPDATABLE_COMPONENT_ORDER.filter { id ->
+        isComponentEligibleForBatchUpdate(componentMap[id])
+    }
+    if (eligibleIds.isNotEmpty()) {
+        return UpdateAllUiState(
+            availability = UpdateAllUiAvailability.READY_TO_UPDATE,
+            eligibleIds = eligibleIds,
+            enabled = true,
+            lastBatchResult = lastBatchResult,
+        )
+    }
+    if (tracked.any { it.checkState == ComponentCheckState.CHECK_FAILED }) {
+        return UpdateAllUiState(
+            availability = UpdateAllUiAvailability.CHECK_FAILED_RETRY_NEEDED,
+            eligibleIds = emptyList(),
+            enabled = false,
+            lastBatchResult = lastBatchResult,
+        )
+    }
+    val allCheckedUpToDate = tracked.isNotEmpty() && tracked.all {
+        it.checkState == ComponentCheckState.UP_TO_DATE
+    }
+    return UpdateAllUiState(
+        availability = if (allCheckedUpToDate) {
+            UpdateAllUiAvailability.ALL_UP_TO_DATE
+        } else {
+            UpdateAllUiAvailability.NEED_CHECK_FIRST
+        },
+        eligibleIds = emptyList(),
+        enabled = false,
+        lastBatchResult = lastBatchResult,
+    )
+}
+
 data class ComponentStatus(
     val id: String,
     val name: String,
@@ -109,6 +231,7 @@ data class ComponentStatus(
     val lastChecked: Long = 0L,
     val downloadUrl: String? = null,
     val expectedSha256: String? = null,
+    val isChannelSwitch: Boolean = false,
 ) {
     /**
      * Only a real discovery request counts as checking. Resolving the installed version is a
@@ -147,7 +270,11 @@ internal object ComponentVersionPriority {
         }
 }
 
-class ComponentUpdateManager private constructor(private val context: Context) {
+class ComponentUpdateManager private constructor(
+    private val context: Context,
+    private val attachObservers: Boolean = true,
+    private val executionAdapterOverride: ComponentUpdateExecutionAdapter? = null,
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences("vrka_components", Context.MODE_PRIVATE)
@@ -157,6 +284,7 @@ class ComponentUpdateManager private constructor(private val context: Context) {
     private val globalCheckGeneration = AtomicLong(0L)
     private val activeCheckJobs = ConcurrentHashMap<String, Job>()
     private val activeUpdateJobs = ConcurrentHashMap<String, Job>()
+    private val batchUpdateRunning = AtomicBoolean(false)
 
     /**
      * Generation that last set CHECKING for a component. Only the owner may clear the
@@ -173,12 +301,45 @@ class ComponentUpdateManager private constructor(private val context: Context) {
     private val _batchState = MutableStateFlow(BatchOperationState.IDLE)
     val batchState: StateFlow<BatchOperationState> = _batchState.asStateFlow()
 
+    private val _batchUpdateResult = MutableStateFlow<ComponentBatchResult?>(null)
+    val batchUpdateResult: StateFlow<ComponentBatchResult?> = _batchUpdateResult.asStateFlow()
+
+    private val executionAdapter: ComponentUpdateExecutionAdapter by lazy {
+        executionAdapterOverride ?: ComponentUpdateExecutionAdapter { componentId, targetVersion, installedVersion, channel, downloadUrl, expectedSha256, wifiOnly ->
+            runWorkerAndAwaitResult(
+                componentId = componentId,
+                targetVersion = targetVersion,
+                installedVersion = installedVersion,
+                channel = channel,
+                downloadUrl = downloadUrl,
+                expectedSha256 = expectedSha256,
+                wifiOnly = wifiOnly,
+            )
+        }
+    }
+
+    private val _lastAutoCheckTimestamp = MutableStateFlow(prefs.getLong(KEY_LAST_AUTO_CHECK_SUCCESS_TIMESTAMP, 0L))
+    val lastAutoCheckTimestamp: StateFlow<Long> = _lastAutoCheckTimestamp.asStateFlow()
+
     private val _startupUpdateDialogData = MutableStateFlow<StartupUpdateDialogData?>(null)
     val startupUpdateDialogData: StateFlow<StartupUpdateDialogData?> = _startupUpdateDialogData.asStateFlow()
 
-    fun dismissStartupDialog() {
+    @Volatile
+    private var startupCheckedThisLaunch: Boolean = false
+
+    fun dismissStartupDialog(snooze: Boolean = true) {
+        val current = _startupUpdateDialogData.value
+        if (snooze && current != null && current.updates.isNotEmpty()) {
+            prefs.edit()
+                .putLong(KEY_STARTUP_DIALOG_DISMISSED_AT, System.currentTimeMillis())
+                .putString(KEY_STARTUP_DIALOG_DISMISSED_SIG, startupSignature(current.updates))
+                .apply()
+        }
         _startupUpdateDialogData.value = null
     }
+
+    private fun startupSignature(items: List<ComponentUpdateItem>): String =
+        items.sortedBy { it.id }.joinToString("|") { "${it.id}:${cleanVersionString(it.targetVersion)}" }
 
     @Volatile
     private var rateLimitCooldownUntil: Long = 0L
@@ -255,7 +416,10 @@ class ComponentUpdateManager private constructor(private val context: Context) {
         // at "Installed: Unavailable".
         val xpiDir = java.io.File(context.filesDir, "extensions/xpis")
         val ublockXpi = java.io.File(xpiDir, "ublock.xpi")
-        val installedFile = ComponentVersionPriority.sanitize(readXpiManifestVersion(ublockXpi))
+        val rawInstalledFile = ComponentVersionPriority.sanitize(readXpiManifestVersion(ublockXpi))
+        val installedFile = rawInstalledFile?.takeUnless {
+            isNewerVersion(SecureComponentUpdater.BUNDLED_UBLOCK_VERSION, it)
+        }
         val bundled = if (installedFile == null) {
             ComponentVersionPriority.sanitize(
                 runCatching {
@@ -265,8 +429,10 @@ class ComponentUpdateManager private constructor(private val context: Context) {
         } else {
             null
         }
-        // Seed the working copy so later extension loads and updates use the same file.
-        if ((installedFile ?: bundled) != null && (!ublockXpi.exists() || ublockXpi.length() == 0L)) {
+        // Seed or refresh the working copy if absent or older than the APK-bundled version.
+        if ((installedFile ?: bundled) != null &&
+            (!ublockXpi.exists() || ublockXpi.length() == 0L || installedFile == null)
+        ) {
             runCatching { GeckoRuntimeManager.getInstance(context) }.getOrNull()
                 ?.seedBundledExtensionsIfMissing()
         }
@@ -305,9 +471,11 @@ class ComponentUpdateManager private constructor(private val context: Context) {
     val components: StateFlow<Map<String, ComponentStatus>> = _components.asStateFlow()
 
     init {
-        clearRetiredComponentState()
-        refreshInstalledVersions()
-        observeComponentWorkers()
+        if (attachObservers) {
+            clearRetiredComponentState()
+            refreshInstalledVersions()
+            observeComponentWorkers()
+        }
     }
 
     private fun clearRetiredComponentState() {
@@ -328,6 +496,7 @@ class ComponentUpdateManager private constructor(private val context: Context) {
 
     private fun ensureYtdlpInitialized(): Boolean {
         return runCatching {
+            InstalledComponentVersionReader.refreshBundledYtDlpIfNewer(context)
             YoutubeDL.getInstance().init(context)
             true
         }.getOrElse {
@@ -363,6 +532,12 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                 } finally {
                     updateState(id, ComponentStatusTransitions::resolutionFinished)
                 }
+            }
+            val diagStore = (context.applicationContext as? VrkaApplication)?.let { app ->
+                runCatching { app.diagnosticStore }.getOrNull()
+            }
+            runCatching {
+                GeckoRuntimeManager.getInstance(context).performUblockStartupSelfCheck(diagStore)
             }
         }
     }
@@ -401,6 +576,7 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                                 updateState(compId) {
                                     ComponentStatusTransitions.updateSucceeded(it, verifiedVer)
                                 }
+                                maybeAutoCloseStartupDialogAfterSuccess()
                             } else {
                                 updateState(compId) {
                                     it.copy(
@@ -411,23 +587,28 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                                     )
                                 }
                             }
-                            if (_batchState.value == BatchOperationState.UPDATING &&
+                            if (!batchUpdateRunning.get() &&
+                                _batchState.value == BatchOperationState.UPDATING &&
                                 _components.value.values.none { it.isUpdating }
                             ) {
                                 _batchState.value = BatchOperationState.COMPLETED
                             }
                         }
                         WorkInfo.State.FAILED -> {
-                            val error = workInfo.outputData.getString(ComponentUpdateWorker.KEY_ERROR) ?: "Update failed"
+                            val rawError = workInfo.outputData.getString(ComponentUpdateWorker.KEY_ERROR)
+                            val error = com.mvrk.vrka.worker.ComponentFailureFormatter.format(
+                                rawError?.takeIf { it.isNotBlank() }?.let { IllegalStateException(it) },
+                            ).let { if (!rawError.isNullOrBlank() && !rawError.equals("Update failed", ignoreCase = true)) rawError else it }
                             updateState(compId) {
                                 it.copy(
                                     lifecycleState = ComponentLifecycleState.FAILED,
                                     updateState = ComponentUpdateState.UPDATE_FAILED,
                                     error = error,
-                                    message = "Update failed: $error",
+                                    message = com.mvrk.vrka.worker.ComponentFailureFormatter.formatStatusMessage(error),
                                 )
                             }
-                            if (_batchState.value == BatchOperationState.UPDATING &&
+                            if (!batchUpdateRunning.get() &&
+                                _batchState.value == BatchOperationState.UPDATING &&
                                 _components.value.values.none { it.isUpdating }
                             ) {
                                 _batchState.value = BatchOperationState.FAILED
@@ -441,7 +622,8 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                                     message = "Update cancelled",
                                 )
                             }
-                            if (_batchState.value == BatchOperationState.UPDATING &&
+                            if (!batchUpdateRunning.get() &&
+                                _batchState.value == BatchOperationState.UPDATING &&
                                 _components.value.values.none { it.isUpdating }
                             ) {
                                 _batchState.value = BatchOperationState.CANCELLED
@@ -458,10 +640,12 @@ class ComponentUpdateManager private constructor(private val context: Context) {
         // Cancel in-flight yt-dlp check and update state cleanly, clearing any old failed state
         activeCheckJobs.remove(ID_YTDLP)?.cancel()
         checkGenerations.compute(ID_YTDLP) { _, v -> (v ?: 0L) + 1L }
+        _batchUpdateResult.value = null
         updateState(ID_YTDLP) {
             it.copy(
                 checkState = ComponentCheckState.CHECK_IDLE,
                 updateState = ComponentUpdateState.UPDATE_IDLE,
+                isChannelSwitch = false,
                 message = "Channel switched to ${preference.label}. Check for updates.",
                 error = null,
             )
@@ -469,12 +653,15 @@ class ComponentUpdateManager private constructor(private val context: Context) {
     }
 
     fun checkUpdate(id: String, channel: UpdatePreference = UpdatePreference.STABLE) {
+        if (batchMutex.isLocked || _components.value[id]?.isUpdating == true) {
+            return
+        }
         // Single-flight check: if already checking this component, don't restart or create request storm
         val existingJob = activeCheckJobs[id]
         if (existingJob != null && existingJob.isActive) {
-            Log.d(TAG, "Check already in flight for $id; reusing existing request")
             return
         }
+        _batchUpdateResult.value = null
 
         // Rate limit gate: if currently in cooldown, report truthfully without hitting network
         val now = System.currentTimeMillis()
@@ -535,7 +722,6 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                         val cachedSha = prefs.getString(KEY_AMO_UBLOCK_CACHED_SHA256, null)
 
                         if (isAutomaticCheck && (now - lastCheck < SIX_HOURS_MS) && cachedVer != null) {
-                            Log.d(TAG, "Skipping AMO check within 6h cooldown; reusing cached v$cachedVer")
                             Triple(cachedVer, cachedUrl, cachedSha)
                         } else {
                             val cachedETag = prefs.getString(KEY_AMO_UBLOCK_ETAG, null)
@@ -601,7 +787,6 @@ class ComponentUpdateManager private constructor(private val context: Context) {
             if (checkGenerations[id] == generation) {
                 updateState(id, ComponentStatusTransitions::checkCancelled)
             }
-            Log.d(TAG, "Check cancelled for $id (gen $generation)")
             throw ce
         } catch (e: Exception) {
             if (checkGenerations[id] == generation) {
@@ -637,20 +822,22 @@ class ComponentUpdateManager private constructor(private val context: Context) {
      * Guaranteed never to permanently hang in checking state.
      */
     fun checkAllUpdates(channel: UpdatePreference = UpdatePreference.STABLE) {
+        if (_components.value.values.any { it.isUpdating } || batchUpdateRunning.get()) {
+            return
+        }
         if (!batchMutex.tryLock()) {
-            Log.d(TAG, "checkAllUpdates already in flight; ignoring spam invocation")
             return
         }
 
         val now = System.currentTimeMillis()
         val last = lastCheckAllTimestamp.get()
         if (now - last < DEBOUNCE_INTERVAL_MS) {
-            Log.d(TAG, "checkAllUpdates debounced (${now - last}ms since last call)")
             batchMutex.unlock()
             return
         }
         lastCheckAllTimestamp.set(now)
         globalCheckGeneration.incrementAndGet()
+        _batchUpdateResult.value = null
 
         scope.launch {
             _batchState.value = BatchOperationState.CHECKING
@@ -663,6 +850,11 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                     }
                 }
                 val anyFailed = _components.value.values.any { it.checkState == ComponentCheckState.CHECK_FAILED }
+                if (!anyFailed) {
+                    val checkedNow = System.currentTimeMillis()
+                    prefs.edit().putLong(KEY_LAST_AUTO_CHECK_SUCCESS_TIMESTAMP, checkedNow).apply()
+                    _lastAutoCheckTimestamp.value = checkedNow
+                }
                 _batchState.value = if (anyFailed) BatchOperationState.FAILED else BatchOperationState.COMPLETED
             } catch (te: kotlinx.coroutines.TimeoutCancellationException) {
                 Log.w(TAG, "Check All Updates exceeded its total deadline")
@@ -691,16 +883,29 @@ class ComponentUpdateManager private constructor(private val context: Context) {
      * Persists timestamp ONLY upon successful check execution.
      * Non-blocking: emits dialog state if updates are available.
      */
-    fun performStartupCheckIfNeeded(channel: UpdatePreference = UpdatePreference.STABLE) {
+    fun performStartupCheckIfNeeded(
+        channel: UpdatePreference = UpdatePreference.STABLE,
+        frequency: UpdateCheckFrequency = UpdateCheckFrequency.DAILY,
+    ) {
         scope.launch {
-            val lastSuccess = prefs.getLong(KEY_LAST_AUTO_CHECK_SUCCESS_TIMESTAMP, 0L)
-            val now = System.currentTimeMillis()
-            if (now - lastSuccess < TWENTY_FOUR_HOURS_MS) {
-                Log.d(TAG, "Skipping automatic startup check; within 24h gate (${(now - lastSuccess) / 1000}s ago)")
+            if (_components.value.values.any { it.isUpdating } || batchUpdateRunning.get()) {
                 return@launch
             }
+            val lastSuccess = prefs.getLong(KEY_LAST_AUTO_CHECK_SUCCESS_TIMESTAMP, 0L)
+            val now = System.currentTimeMillis()
+            if (!UpdateCheckSchedulePolicy.shouldRunAutomaticCheck(
+                    frequency = frequency,
+                    lastCheckMillis = lastSuccess,
+                    nowMillis = now,
+                    checkedThisLaunch = startupCheckedThisLaunch,
+                )
+            ) {
+                return@launch
+            }
+            startupCheckedThisLaunch = true
 
             if (!batchMutex.tryLock()) return@launch
+            _batchState.value = BatchOperationState.CHECKING
             try {
                 withTimeout(CHECK_TIMEOUT_MS + BATCH_CLEANUP_GRACE_MS) {
                     coroutineScope {
@@ -712,8 +917,9 @@ class ComponentUpdateManager private constructor(private val context: Context) {
 
                 val anyFailed = _components.value.values.any { it.checkState == ComponentCheckState.CHECK_FAILED }
                 if (!anyFailed) {
-                    prefs.edit().putLong(KEY_LAST_AUTO_CHECK_SUCCESS_TIMESTAMP, System.currentTimeMillis()).apply()
-                    Log.i(TAG, "Automatic startup check succeeded; updated 24h timestamp")
+                    val checkedNow = System.currentTimeMillis()
+                    prefs.edit().putLong(KEY_LAST_AUTO_CHECK_SUCCESS_TIMESTAMP, checkedNow).apply()
+                    _lastAutoCheckTimestamp.value = checkedNow
                 }
 
                 val available = _components.value.values
@@ -728,25 +934,81 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                     }
 
                 if (available.isNotEmpty()) {
-                    _startupUpdateDialogData.value = StartupUpdateDialogData(available)
+                    val sig = startupSignature(available)
+                    val dismissedAt = prefs.getLong(KEY_STARTUP_DIALOG_DISMISSED_AT, 0L)
+                    val dismissedSig = prefs.getString(KEY_STARTUP_DIALOG_DISMISSED_SIG, "").orEmpty()
+                    if (UpdateCheckSchedulePolicy.shouldShowStartupDialog(
+                            frequency = frequency,
+                            dismissedTimestamp = dismissedAt,
+                            dismissedSignature = dismissedSig,
+                            currentSignature = sig,
+                            nowMillis = System.currentTimeMillis(),
+                        )
+                    ) {
+                        _startupUpdateDialogData.value = StartupUpdateDialogData(available)
+                    }
                 }
+                _batchState.value = if (anyFailed) BatchOperationState.FAILED else BatchOperationState.COMPLETED
             } catch (te: kotlinx.coroutines.TimeoutCancellationException) {
                 Log.w(TAG, "Automatic startup update check timed out")
+                _batchState.value = BatchOperationState.FAILED
             } catch (ce: CancellationException) {
+                _batchState.value = BatchOperationState.CANCELLED
                 throw ce
             } catch (e: Exception) {
                 Log.w(TAG, "Automatic startup check encountered error: ${e.message}")
+                _batchState.value = BatchOperationState.FAILED
             } finally {
                 batchMutex.unlock()
             }
         }
     }
 
-    fun applyUpdate(id: String, channel: UpdatePreference = UpdatePreference.STABLE) {
-        val current = _components.value[id] ?: return
-        if (current.isUpdating) return
+    private fun maybeAutoCloseStartupDialogAfterSuccess() {
+        val dialog = _startupUpdateDialogData.value ?: return
+        val map = _components.value
+        val items = dialog.updates.mapNotNull { map[it.id] }
+        if (items.isNotEmpty() && items.all { !it.isUpdating && it.updateState == ComponentUpdateState.UPDATE_SUCCESS }) {
+            _startupUpdateDialogData.value = null
+            _batchState.value = BatchOperationState.COMPLETED
+        }
+    }
 
-        val targetVer = current.latestVersion ?: ""
+    private sealed interface PrepareUpdateOutcome {
+        data class Ready(
+            val id: String,
+            val targetVersion: String,
+            val installedVersion: String,
+            val downloadUrl: String?,
+            val expectedSha256: String?,
+        ) : PrepareUpdateOutcome
+        data object NeedsRecheck : PrepareUpdateOutcome
+        data class MetadataFailed(val errorMessage: String) : PrepareUpdateOutcome
+        data object UnsupportedOrUnavailable : PrepareUpdateOutcome
+    }
+
+    private fun prepareComponentUpdate(id: String): PrepareUpdateOutcome {
+        val current = _components.value[id] ?: return PrepareUpdateOutcome.UnsupportedOrUnavailable
+        if (id !in UPDATABLE_COMPONENT_IDS) return PrepareUpdateOutcome.UnsupportedOrUnavailable
+
+        val workerPrefs = context.getSharedPreferences(ComponentUpdateWorker.PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedTargetVer = workerPrefs.getString("$id.targetVersion", null)
+            ?.takeIf {
+                it.isNotBlank() && isNewerVersion(cleanVersionString(it), cleanVersionString(current.installedVersion))
+            }
+        val targetVer = current.latestVersion
+            ?.takeIf {
+                it.isNotBlank() && (
+                    current.isChannelSwitch ||
+                        current.installedVersion.isBlank() ||
+                        current.installedVersion.equals("Unknown", ignoreCase = true) ||
+                        isNewerVersion(cleanVersionString(it), cleanVersionString(current.installedVersion))
+                    )
+            }
+            ?: cachedTargetVer
+        if (targetVer.isNullOrBlank()) {
+            return PrepareUpdateOutcome.NeedsRecheck
+        }
 
         val (downloadUrl, expectedSha256) = when (id) {
             ID_YTDLP -> null to null
@@ -773,13 +1035,23 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                             message = "Update information incomplete.",
                         )
                     }
-                    return
+                    return PrepareUpdateOutcome.MetadataFailed(msg)
                 }
                 url to sha
             }
-            else -> return
+            else -> return PrepareUpdateOutcome.UnsupportedOrUnavailable
         }
 
+        return PrepareUpdateOutcome.Ready(
+            id = id,
+            targetVersion = targetVer,
+            installedVersion = current.installedVersion,
+            downloadUrl = downloadUrl,
+            expectedSha256 = expectedSha256,
+        )
+    }
+
+    private fun markComponentStartingUpdate(id: String) {
         updateState(id) {
             it.copy(
                 updateState = ComponentUpdateState.DOWNLOADING,
@@ -788,46 +1060,326 @@ class ComponentUpdateManager private constructor(private val context: Context) {
                 error = null,
             )
         }
+    }
 
-        runCatching {
-            val workManager = WorkManager.getInstance(context)
-            val inputData = workDataOf(
-                ComponentUpdateWorker.KEY_COMPONENT_ID to id,
-                ComponentUpdateWorker.KEY_TARGET_VERSION to targetVer,
-                ComponentUpdateWorker.KEY_INSTALLED_VERSION to current.installedVersion,
-                ComponentUpdateWorker.KEY_CHANNEL to channel.name,
-                ComponentUpdateWorker.KEY_DOWNLOAD_URL to downloadUrl,
-                ComponentUpdateWorker.KEY_EXPECTED_SHA256 to expectedSha256,
-            )
-            val workRequest = OneTimeWorkRequestBuilder<ComponentUpdateWorker>()
-                .setInputData(inputData)
-                .build()
-
-            workManager.enqueueUniqueWork(
-                ComponentUpdateWorker.getWorkName(id),
-                ExistingWorkPolicy.KEEP,
-                workRequest,
-            )
-        }.onFailure { error ->
-            Log.e(TAG, "Failed to enqueue ComponentUpdateWorker for $id: ${error.message}", error)
-            updateState(id) {
-                it.copy(
-                    updateState = ComponentUpdateState.UPDATE_FAILED,
-                    error = error.message ?: "Failed to start background worker",
-                    message = "Update failed to start",
-                )
+    private fun applyUpdateStepOutcome(id: String, outcome: ComponentUpdateStepResult) {
+        when (outcome) {
+            is ComponentUpdateStepResult.Succeeded -> {
+                when (id) {
+                    ID_YTDLP -> prefs.edit().putString(KEY_YTDLP_VER, outcome.installedVersion).apply()
+                    ID_UBLOCK -> prefs.edit().putString(KEY_UBLOCK_VER, outcome.installedVersion).apply()
+                }
+                updateState(id) {
+                    ComponentStatusTransitions.updateSucceeded(it, outcome.installedVersion)
+                }
+                maybeAutoCloseStartupDialogAfterSuccess()
+            }
+            is ComponentUpdateStepResult.Failed -> {
+                val formatted = outcome.errorMessage.ifBlank { "Update failed" }
+                updateState(id) {
+                    it.copy(
+                        lifecycleState = ComponentLifecycleState.FAILED,
+                        updateState = ComponentUpdateState.UPDATE_FAILED,
+                        error = formatted,
+                        message = com.mvrk.vrka.worker.ComponentFailureFormatter.formatStatusMessage(formatted),
+                    )
+                }
+            }
+            ComponentUpdateStepResult.Cancelled -> {
+                updateState(id) {
+                    it.copy(
+                        lifecycleState = ComponentLifecycleState.UNKNOWN,
+                        updateState = ComponentUpdateState.UPDATE_IDLE,
+                        message = "Update cancelled",
+                    )
+                }
             }
         }
     }
 
-    fun applyAllUpdates(channel: UpdatePreference = UpdatePreference.STABLE) {
-        _batchState.value = BatchOperationState.UPDATING
-        dismissStartupDialog()
-        _components.value.values.forEach { comp ->
-            if (comp.checkState == ComponentCheckState.UPDATE_AVAILABLE) {
-                applyUpdate(comp.id, channel)
+    private fun enqueueUniqueComponentWork(
+        prepared: PrepareUpdateOutcome.Ready,
+        channel: UpdatePreference,
+        wifiOnly: Boolean,
+    ): java.util.UUID {
+        val workManager = WorkManager.getInstance(context)
+        val inputData = workDataOf(
+            ComponentUpdateWorker.KEY_COMPONENT_ID to prepared.id,
+            ComponentUpdateWorker.KEY_TARGET_VERSION to prepared.targetVersion,
+            ComponentUpdateWorker.KEY_INSTALLED_VERSION to prepared.installedVersion,
+            ComponentUpdateWorker.KEY_CHANNEL to channel.name,
+            ComponentUpdateWorker.KEY_DOWNLOAD_URL to prepared.downloadUrl,
+            ComponentUpdateWorker.KEY_EXPECTED_SHA256 to prepared.expectedSha256,
+        )
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+        val workRequest = OneTimeWorkRequestBuilder<ComponentUpdateWorker>()
+            .setInputData(inputData)
+            .setConstraints(constraints)
+            .build()
+
+        workManager.enqueueUniqueWork(
+            ComponentUpdateWorker.getWorkName(prepared.id),
+            ExistingWorkPolicy.KEEP,
+            workRequest,
+        )
+        return workRequest.id
+    }
+
+    private suspend fun runWorkerAndAwaitResult(
+        componentId: String,
+        targetVersion: String,
+        installedVersion: String,
+        channel: UpdatePreference,
+        downloadUrl: String?,
+        expectedSha256: String?,
+        wifiOnly: Boolean,
+    ): ComponentUpdateStepResult {
+        return try {
+            val workId = enqueueUniqueComponentWork(
+                prepared = PrepareUpdateOutcome.Ready(
+                    id = componentId,
+                    targetVersion = targetVersion,
+                    installedVersion = installedVersion,
+                    downloadUrl = downloadUrl,
+                    expectedSha256 = expectedSha256,
+                ),
+                channel = channel,
+                wifiOnly = wifiOnly,
+            )
+            val workManager = WorkManager.getInstance(context)
+            var observedWorkOrActive = false
+            val terminalInfo = workManager.getWorkInfosForUniqueWorkFlow(ComponentUpdateWorker.getWorkName(componentId))
+                .mapNotNull { infos ->
+                    val mine = infos.firstOrNull { it.id == workId }
+                    if (mine != null) {
+                        observedWorkOrActive = true
+                        mine.takeIf { it.state.isFinished }
+                    } else {
+                        val activeExisting = infos.firstOrNull { !it.state.isFinished }
+                        if (activeExisting != null) {
+                            observedWorkOrActive = true
+                            null
+                        } else if (observedWorkOrActive) {
+                            infos.firstOrNull { it.state.isFinished }
+                        } else {
+                            null
+                        }
+                    }
+                }
+                .first()
+
+            when (terminalInfo.state) {
+                WorkInfo.State.SUCCEEDED -> {
+                    val ver = terminalInfo.outputData.getString(ComponentUpdateWorker.KEY_INSTALLED_VERSION)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: targetVersion
+                    ComponentUpdateStepResult.Succeeded(ver)
+                }
+                WorkInfo.State.FAILED -> {
+                    val rawError = terminalInfo.outputData.getString(ComponentUpdateWorker.KEY_ERROR)
+                    val formatted = com.mvrk.vrka.worker.ComponentFailureFormatter.format(
+                        rawError?.takeIf { it.isNotBlank() }?.let { IllegalStateException(it) },
+                    ).let {
+                        if (!rawError.isNullOrBlank() && !rawError.equals("Update failed", ignoreCase = true)) {
+                            rawError
+                        } else {
+                            it
+                        }
+                    }
+                    ComponentUpdateStepResult.Failed(formatted)
+                }
+                else -> ComponentUpdateStepResult.Cancelled
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to run ComponentUpdateWorker for $componentId: ${error.message}", error)
+            ComponentUpdateStepResult.Failed(error.message ?: "Failed to start background worker")
+        }
+    }
+
+    fun applyUpdate(
+        id: String,
+        channel: UpdatePreference = UpdatePreference.STABLE,
+        wifiOnly: Boolean = false,
+    ) {
+        if (batchMutex.isLocked || batchUpdateRunning.get() || _batchState.value.isInProgress) {
+            return
+        }
+        val current = _components.value[id] ?: return
+        if (current.isUpdating || current.isChecking) return
+
+        when (val outcome = prepareComponentUpdate(id)) {
+            PrepareUpdateOutcome.NeedsRecheck -> {
+                // Prior failed state after app restart lacks target metadata; re-check cleanly first.
+                checkUpdate(id, channel)
+                return
+            }
+            is PrepareUpdateOutcome.MetadataFailed,
+            PrepareUpdateOutcome.UnsupportedOrUnavailable -> return
+            is PrepareUpdateOutcome.Ready -> {
+                _batchUpdateResult.value = null
+                markComponentStartingUpdate(id)
+                if (executionAdapterOverride != null) {
+                    scope.launch {
+                        val result = executionAdapter.executeUpdate(
+                            componentId = outcome.id,
+                            targetVersion = outcome.targetVersion,
+                            installedVersion = outcome.installedVersion,
+                            channel = channel,
+                            downloadUrl = outcome.downloadUrl,
+                            expectedSha256 = outcome.expectedSha256,
+                            wifiOnly = wifiOnly,
+                        )
+                        applyUpdateStepOutcome(outcome.id, result)
+                    }
+                } else {
+                    runCatching {
+                        enqueueUniqueComponentWork(outcome, channel, wifiOnly)
+                    }.onFailure { error ->
+                        Log.e(TAG, "Failed to enqueue ComponentUpdateWorker for $id: ${error.message}", error)
+                        applyUpdateStepOutcome(
+                            id,
+                            ComponentUpdateStepResult.Failed(error.message ?: "Failed to start background worker"),
+                        )
+                    }
+                }
             }
         }
+    }
+
+    /**
+     * Sequentially updates all independently updatable components (yt-dlp, uBlock Origin)
+     * whose latest verified check found an eligible update. Single-flight guarded via [batchMutex]
+     * so repeated taps, active checks, or concurrent worker updates cannot race.
+     */
+    fun applyAllUpdates(
+        channel: UpdatePreference = UpdatePreference.STABLE,
+        wifiOnly: Boolean = false,
+        dismissDialog: Boolean = false,
+    ) {
+        if (_components.value.values.any { it.isChecking || it.isUpdating }) {
+            return
+        }
+        if (!batchMutex.tryLock()) {
+            return
+        }
+        val snapshot = _components.value
+        val eligibleIds = UPDATABLE_COMPONENT_ORDER.filter { id ->
+            isComponentEligibleForBatchUpdate(snapshot[id])
+        }
+        if (eligibleIds.isEmpty()) {
+            batchMutex.unlock()
+            return
+        }
+        if (dismissDialog) {
+            dismissStartupDialog(snooze = false)
+        }
+
+        _batchUpdateResult.value = null
+        batchUpdateRunning.set(true)
+        _batchState.value = BatchOperationState.UPDATING
+
+        val job = scope.launch {
+            val attempted = mutableListOf<String>()
+            val updated = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            val failures = LinkedHashMap<String, String>()
+            var wasCancelled = false
+
+            try {
+                for (id in eligibleIds) {
+                    currentCoroutineContext().ensureActive()
+                    val currentComp = _components.value[id]
+                    if (!isComponentEligibleForBatchUpdate(currentComp)) continue
+
+                    attempted += id
+                    when (val prepared = prepareComponentUpdate(id)) {
+                        is PrepareUpdateOutcome.Ready -> {
+                            markComponentStartingUpdate(id)
+                            val outcome = executionAdapter.executeUpdate(
+                                componentId = prepared.id,
+                                targetVersion = prepared.targetVersion,
+                                installedVersion = prepared.installedVersion,
+                                channel = channel,
+                                downloadUrl = prepared.downloadUrl,
+                                expectedSha256 = prepared.expectedSha256,
+                                wifiOnly = wifiOnly,
+                            )
+                            applyUpdateStepOutcome(id, outcome)
+                            when (outcome) {
+                                is ComponentUpdateStepResult.Succeeded -> updated += id
+                                is ComponentUpdateStepResult.Failed -> {
+                                    failed += id
+                                    failures[id] = outcome.errorMessage
+                                }
+                                ComponentUpdateStepResult.Cancelled -> {
+                                    wasCancelled = true
+                                    break
+                                }
+                            }
+                        }
+                        is PrepareUpdateOutcome.MetadataFailed -> {
+                            failed += id
+                            failures[id] = prepared.errorMessage
+                        }
+                        PrepareUpdateOutcome.NeedsRecheck,
+                        PrepareUpdateOutcome.UnsupportedOrUnavailable -> {
+                            val msg = "Update information incomplete."
+                            failed += id
+                            failures[id] = msg
+                        }
+                    }
+                }
+
+                if (attempted.isNotEmpty()) {
+                    _batchUpdateResult.value = ComponentBatchResult(
+                        attemptedIds = attempted.toList(),
+                        updatedIds = updated.toList(),
+                        failedIds = failed.toList(),
+                        cancelled = wasCancelled,
+                        failures = failures.toMap(),
+                    )
+                }
+                _batchState.value = when {
+                    wasCancelled -> BatchOperationState.CANCELLED
+                    failed.isNotEmpty() -> BatchOperationState.FAILED
+                    else -> BatchOperationState.COMPLETED
+                }
+            } catch (ce: CancellationException) {
+                wasCancelled = true
+                if (attempted.isNotEmpty()) {
+                    _batchUpdateResult.value = ComponentBatchResult(
+                        attemptedIds = attempted.toList(),
+                        updatedIds = updated.toList(),
+                        failedIds = failed.toList(),
+                        cancelled = true,
+                        failures = failures.toMap(),
+                    )
+                }
+                _batchState.value = BatchOperationState.CANCELLED
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.message ?: "Batch update failed"
+                _batchUpdateResult.value = ComponentBatchResult(
+                    attemptedIds = attempted.toList(),
+                    updatedIds = updated.toList(),
+                    failedIds = (failed + eligibleIds.filter { it !in updated && it !in failed }).distinct(),
+                    cancelled = false,
+                    failures = failures + mapOf("batch" to msg),
+                )
+                _batchState.value = BatchOperationState.FAILED
+            } finally {
+                if (_batchState.value == BatchOperationState.UPDATING) {
+                    _batchState.value = BatchOperationState.FAILED
+                }
+                batchUpdateRunning.set(false)
+                batchMutex.unlock()
+            }
+        }
+        activeUpdateJobs["batch"] = job
     }
 
     private class RateLimitException(message: String) : IOException(message)
@@ -837,7 +1389,6 @@ class ComponentUpdateManager private constructor(private val context: Context) {
         val cached = releaseCache[cacheKey]
         val now = System.currentTimeMillis()
         if (cached != null && (now - cached.timestamp) < CACHE_TTL_MS) {
-            Log.d(TAG, "Using cached release for $cacheKey: ${cached.tag}")
             return cached.tag
         }
 
@@ -942,15 +1493,40 @@ class ComponentUpdateManager private constructor(private val context: Context) {
         }
     }
 
+    internal fun seedComponentsForTest(map: Map<String, ComponentStatus>) {
+        _components.value = map
+    }
+
+    internal fun setBatchStateForTest(
+        state: BatchOperationState,
+        result: ComponentBatchResult? = null,
+    ) {
+        _batchState.value = state
+        _batchUpdateResult.value = result
+    }
+
     companion object {
         const val ID_YTDLP = "ytdlp"
         const val ID_UBLOCK = "ublock"
+        internal val UPDATABLE_COMPONENT_ORDER = listOf(ID_YTDLP, ID_UBLOCK)
+        internal val UPDATABLE_COMPONENT_IDS = UPDATABLE_COMPONENT_ORDER.toSet()
+
+        internal fun createForTesting(
+            context: Context,
+            executionAdapter: ComponentUpdateExecutionAdapter,
+        ): ComponentUpdateManager = ComponentUpdateManager(
+            context = context.applicationContext,
+            attachObservers = false,
+            executionAdapterOverride = executionAdapter,
+        )
 
         private const val KEY_YTDLP_VER = "ver_ytdlp"
         private const val KEY_UBLOCK_VER = "ver_ublock"
         private const val LEGACY_PUEMOS_VERSION_KEY = "ver_puemos"
         private const val LEGACY_PUEMOS_WORK_NAME = "VRKA_COMPONENT_UPDATE_puemos"
         private const val KEY_LAST_AUTO_CHECK_SUCCESS_TIMESTAMP = "last_auto_check_success_timestamp"
+        private const val KEY_STARTUP_DIALOG_DISMISSED_AT = "startup_dialog_dismissed_at"
+        private const val KEY_STARTUP_DIALOG_DISMISSED_SIG = "startup_dialog_dismissed_sig"
 
         const val KEY_AMO_UBLOCK_ETAG = "amo_ublock_etag"
         const val KEY_AMO_UBLOCK_LAST_CHECK = "amo_ublock_last_check"

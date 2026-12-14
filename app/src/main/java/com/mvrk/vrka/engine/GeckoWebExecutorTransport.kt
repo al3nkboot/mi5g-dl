@@ -136,7 +136,7 @@ class GeckoWebExecutorTransport(
     ): GeckoTransportResponse {
         val exec = getOrCreateExecutor()
         var currentUrl = request.url
-        var activeHeaders = request.headers
+        var activeHeaders = HeaderValidation.sanitizeHeaders(request.headers)
         var credentialsAllowed = true
         var wasRedirected = false
 
@@ -150,12 +150,12 @@ class GeckoWebExecutorTransport(
 
         for (redirectCount in 0..MAX_REDIRECTS) {
             val builder = WebRequest.Builder(currentUrl)
-            activeHeaders.forEach { (key, value) ->
+            HeaderValidation.sanitizeHeaders(activeHeaders).forEach { (key, value) ->
                 val lower = key.lowercase()
-                if (lower == "referer" && value.isNotBlank()) {
+                if (lower == "referer") {
                     builder.referrer(value)
                 }
-                if (value.isNotBlank() && lower !in DISALLOWED_HEADERS && HeaderValidation.isValidHeaderName(key)) {
+                if (lower !in DISALLOWED_HEADERS) {
                     builder.addHeader(key, value)
                 }
             }
@@ -244,7 +244,6 @@ class GeckoWebExecutorTransport(
             throw GeckoTransportException.Cancelled()
         }
 
-        val start = System.currentTimeMillis()
         val response = fetch(request)
         val body = response.body ?: throw IOException("Empty response body from ${sanitizeUrlForLogging(request.url)}")
         val totalExpected = response.contentLength
@@ -272,8 +271,6 @@ class GeckoWebExecutorTransport(
                 }
             }
             output.flush()
-            val elapsed = System.currentTimeMillis() - start
-            Log.i(TAG, "Stream completed: host=${sanitizeUrlForLogging(request.url)}, bytes=$bytesWritten, elapsed=${elapsed}ms")
             return bytesWritten
         } finally {
             body.close()

@@ -227,31 +227,45 @@ class AppLanguageSelectorTest {
 
     @Test
     fun testSettingsScreenContainsLanguageSelectorInAppearanceSection() {
-        val settingsFile = File("src/main/java/com/mvrk/vrka/SettingsScreen.kt").takeIf { it.exists() }
-            ?: File("app/src/main/java/com/mvrk/vrka/SettingsScreen.kt").takeIf { it.exists() }
-            ?: File(System.getProperty("user.dir"), "app/src/main/java/com/mvrk/vrka/SettingsScreen.kt")
+        fun resolveRepoFile(relativePath: String): File =
+            File(relativePath.removePrefix("app/")).takeIf { it.exists() }
+                ?: File(relativePath).takeIf { it.exists() }
+                ?: File(System.getProperty("user.dir"), relativePath)
 
-        assertTrue("SettingsScreen.kt must exist at $settingsFile", settingsFile.exists())
-        val content = settingsFile.readText()
+        val settingsScreenFile = resolveRepoFile("app/src/main/java/com/mvrk/vrka/SettingsScreen.kt")
+        val appearanceFile = resolveRepoFile("app/src/main/java/com/mvrk/vrka/settings/SettingsAppearanceSection.kt")
+        val registryFile = resolveRepoFile("app/src/main/java/com/mvrk/vrka/settings/SettingsRegistry.kt")
 
-        // 1. Selector is in the Appearance section after Font and before Components & Updates
-        val appearanceIdx = content.indexOf("settings_heading_appearance")
-        val fontIdx = content.indexOf("pref_font", appearanceIdx)
-        val langIdx = content.indexOf("pref_app_language", fontIdx)
-        val componentsIdx = content.indexOf("settings_heading_components", langIdx)
+        assertTrue("SettingsScreen.kt must exist at $settingsScreenFile", settingsScreenFile.exists())
+        assertTrue("SettingsAppearanceSection.kt must exist at $appearanceFile", appearanceFile.exists())
+        assertTrue("SettingsRegistry.kt must exist at $registryFile", registryFile.exists())
 
-        assertTrue("settings_heading_appearance must appear before pref_font", appearanceIdx in 0..<fontIdx)
+        val screenContent = settingsScreenFile.readText()
+        val appearanceContent = appearanceFile.readText()
+        val registryContent = registryFile.readText()
+
+        // 1. Appearance and language category precedes Components and updates in SettingsRegistry and SettingsScreen,
+        //    and Font precedes App language in SettingsAppearanceSection.
+        val appearanceCatIdx = registryContent.indexOf("APPEARANCE_LANGUAGE(")
+        val componentsCatIdx = registryContent.indexOf("COMPONENTS_UPDATES(", appearanceCatIdx)
+        assertTrue("APPEARANCE_LANGUAGE must appear before COMPONENTS_UPDATES in SettingsRegistry", appearanceCatIdx in 0..<componentsCatIdx)
+
+        val appearanceIdx = screenContent.indexOf("SettingsCategoryId.APPEARANCE_LANGUAGE")
+        val componentsIdx = screenContent.indexOf("SettingsCategoryId.COMPONENTS_UPDATES", appearanceIdx)
+        assertTrue("APPEARANCE_LANGUAGE must appear before COMPONENTS_UPDATES in SettingsScreen", appearanceIdx in 0..<componentsIdx)
+
+        val fontIdx = appearanceContent.indexOf("pref_font")
+        val langIdx = appearanceContent.indexOf("pref_app_language", fontIdx)
         assertTrue("pref_font must appear before pref_app_language", fontIdx in 0..<langIdx)
-        assertTrue("pref_app_language must appear before settings_heading_components", langIdx in 0..<componentsIdx)
 
-        // 2. Change button is wired up
-        assertTrue("SettingsScreen must contain btn_change", content.contains("btn_change"))
-        assertTrue("SettingsScreen must contain showLanguageDialog", content.contains("showLanguageDialog"))
+        // 2. Choice row opens the language selector dialog
+        assertTrue("SettingsAppearanceSection must use SettingsChoiceRow for App language", appearanceContent.contains("SettingsChoiceRow"))
+        assertTrue("SettingsAppearanceSection must contain showLanguageDialog", appearanceContent.contains("showLanguageDialog"))
 
         // 3. System default in separate row and sorted languages list are used
-        assertTrue("SettingsScreen must reference pref_system_default", content.contains("pref_system_default"))
-        assertTrue("SettingsScreen must reference LocaleHelper.sortedLanguages", content.contains("LocaleHelper.sortedLanguages"))
-        assertTrue("SettingsScreen must call LocaleHelper.setAppLanguage", content.contains("LocaleHelper.setAppLanguage"))
+        assertTrue("SettingsAppearanceSection must reference pref_system_default", appearanceContent.contains("pref_system_default"))
+        assertTrue("SettingsAppearanceSection must reference LocaleHelper.sortedLanguages", appearanceContent.contains("LocaleHelper.sortedLanguages"))
+        assertTrue("SettingsAppearanceSection must call LocaleHelper.setAppLanguage", appearanceContent.contains("LocaleHelper.setAppLanguage"))
     }
 
     @Test
@@ -265,12 +279,12 @@ class AppLanguageSelectorTest {
         assertTrue("Portuguese (Brazil) label must be formatted with English name", ptBr.displayLabel.contains("Portuguese (Brazil)"))
         assertTrue("Portuguese (Portugal) label must be formatted with English name", ptPt.displayLabel.contains("Portuguese (Portugal)"))
 
-        // Verify layout implementation in SettingsScreen.kt prevents long labels from pushing radio buttons
-        val settingsFile = File("src/main/java/com/mvrk/vrka/SettingsScreen.kt").takeIf { it.exists() }
-            ?: File("app/src/main/java/com/mvrk/vrka/SettingsScreen.kt").takeIf { it.exists() }
-            ?: File(System.getProperty("user.dir"), "app/src/main/java/com/mvrk/vrka/SettingsScreen.kt")
+        // Verify layout implementation in SettingsAppearanceSection.kt prevents long labels from pushing radio buttons
+        val appearanceFile = File("src/main/java/com/mvrk/vrka/settings/SettingsAppearanceSection.kt").takeIf { it.exists() }
+            ?: File("app/src/main/java/com/mvrk/vrka/settings/SettingsAppearanceSection.kt").takeIf { it.exists() }
+            ?: File(System.getProperty("user.dir"), "app/src/main/java/com/mvrk/vrka/settings/SettingsAppearanceSection.kt")
 
-        val content = settingsFile.readText()
+        val content = appearanceFile.readText()
         val dialogStart = content.indexOf("if (showLanguageDialog) {")
         val dialogEnd = content.indexOf("confirmButton = {},", dialogStart)
         val dialogCode = content.substring(dialogStart, dialogEnd)
@@ -282,8 +296,8 @@ class AppLanguageSelectorTest {
         // 2. Must use fixed-size trailing container for RadioButton
         assertTrue("Language dialog must provide fixed-size 24.dp container for RadioButton", dialogCode.contains("Box(\n                                        modifier = Modifier.size(24.dp)") || dialogCode.contains("Modifier.size(24.dp)"))
 
-        // 3. Must use selectable with Role.RadioButton for accessibility
-        assertTrue("Language dialog row must use selectable modifier", dialogCode.contains(".selectable("))
+        // 3. Must use vrkaSelectable (which clips press highlight and calls selectable with Role.RadioButton)
+        assertTrue("Language dialog row must use vrkaSelectable modifier", dialogCode.contains(".vrkaSelectable("))
         assertTrue("Language dialog row must declare Role.RadioButton", dialogCode.contains("role = Role.RadioButton"))
 
         // 4. Must use fillMaxWidth() on option rows

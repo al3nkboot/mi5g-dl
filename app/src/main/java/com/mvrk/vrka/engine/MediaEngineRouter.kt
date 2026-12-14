@@ -20,14 +20,15 @@ import java.io.IOException
 class MediaEngineRouter(
     private val context: Context,
     private val geckoRuntime: GeckoRuntime? = null,
-    private val customEngines: List<MediaDownloadEngine>? = null
+    private val customEngines: List<MediaDownloadEngine>? = null,
+    private val allowLoopbackForTest: Boolean = false,
 ) {
     companion object {
         private const val TAG = "VRKA-MediaRouter"
     }
 
     private val ffmpegEngine = FfmpegMediaEngine(context)
-    private val media3Engine = Media3MediaEngine(context)
+    private val media3Engine = Media3MediaEngine(context, OkHttpMediaTransport(allowLoopbackForTest = allowLoopbackForTest))
     private val nm3u8dlreAdapter = Nm3u8dlreEngineAdapter(context)
 
     /**
@@ -64,7 +65,6 @@ class MediaEngineRouter(
                 return@withContext EngineExecutionResult.Cancelled
             }
 
-            Log.i(TAG, "Attempting media transfer with engine: ${engine.engineName} for ${com.mvrk.vrka.DiagnosticStore.sanitizeUrl(handoffContext.url)}")
             onProgress(EngineDownloadProgress.Initializing("Starting media transfer via ${engine.engineName}"))
 
             val result = engine.download(
@@ -75,11 +75,9 @@ class MediaEngineRouter(
 
             when (result) {
                 is EngineExecutionResult.Success -> {
-                    Log.i(TAG, "Engine ${engine.engineName} succeeded (${result.totalBytes} bytes)")
                     return@withContext result
                 }
                 is EngineExecutionResult.Cancelled -> {
-                    Log.i(TAG, "Download cancelled by user")
                     destination.delete()
                     return@withContext EngineExecutionResult.Cancelled
                 }
@@ -101,7 +99,6 @@ class MediaEngineRouter(
 
                     // If 403 Forbidden and GeckoRuntime is available, attempt browser context transport fallback
                     if (isForbiddenError(result.error) && geckoRuntime != null && engine !is Media3MediaEngine) {
-                        Log.i(TAG, "HTTP 403 Forbidden encountered; attempting GeckoBrowserContextTransport failover")
                         val geckoTransport = GeckoBrowserContextTransport(geckoRuntime)
                         val geckoMedia3 = Media3MediaEngine(context, geckoTransport)
                         val geckoResult = geckoMedia3.download(handoffContext, onProgress, cancellationToken)
@@ -152,7 +149,7 @@ class MediaEngineRouter(
                 pageUrl = handoffContext.originalPageUrl,
                 baseHeaders = handoffContext.headers
             )
-            val transport = OkHttpMediaTransport()
+            val transport = OkHttpMediaTransport(allowLoopbackForTest = allowLoopbackForTest)
             val text = transport.fetchTextBounded(
                 url = handoffContext.url,
                 headers = reqContext.resolveHeaders(handoffContext.url),

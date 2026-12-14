@@ -74,8 +74,8 @@ class RequestContextTest {
     @Test
     fun `legitimate cross-origin CDN media receives page Referer and Origin but protects credentials`() {
         val context = RequestContext(
-            targetUrl = "https://anikoto.cz/watch/ep1",
-            pageUrl = "https://anikoto.cz/watch/ep1",
+            targetUrl = "https://media.example.test/watch/ep1",
+            pageUrl = "https://media.example.test/watch/ep1",
             baseHeaders = mapOf(
                 "Cookie" to "session=secret123",
                 "Authorization" to "Bearer sensitiveToken",
@@ -85,19 +85,19 @@ class RequestContextTest {
         )
 
         // 1. Same host gets credentials
-        val sameHost = context.resolveHeaders("https://anikoto.cz/api/playlist.m3u8")
+        val sameHost = context.resolveHeaders("https://media.example.test/api/playlist.m3u8")
         assertEquals("session=secret123", sameHost["Cookie"])
         assertEquals("Bearer sensitiveToken", sameHost["Authorization"])
         assertEquals("customAuth", sameHost["X-Auth-Token"])
 
         // 2. Third-party CDN on completely different apex domain has sensitive credentials stripped
         // but Referer and Origin are preserved to pass CDN hotlink protection
-        val thirdPartyCdn = context.resolveHeaders("https://vividfalcon52.boats/segments/seg01.ts")
+        val thirdPartyCdn = context.resolveHeaders("https://cdn.example.test/segments/seg01.ts")
         assertFalse(thirdPartyCdn.containsKey("Cookie"))
         assertFalse(thirdPartyCdn.containsKey("Authorization"))
         assertFalse(thirdPartyCdn.containsKey("X-Auth-Token"))
         assertEquals("Mozilla/5.0", thirdPartyCdn["User-Agent"])
-        assertEquals("https://anikoto.cz/watch/ep1", thirdPartyCdn["Referer"])
+        assertEquals("https://media.example.test/watch/ep1", thirdPartyCdn["Referer"])
         assertFalse(thirdPartyCdn.containsKey("Origin"))
     }
 
@@ -117,5 +117,30 @@ class RequestContextTest {
     fun `does not use last two labels as a shared host boundary`() {
         assertFalse(RequestContext.isSameDomainOrSubdomain("cdn.attacker.co.uk", "site.example.co.uk"))
         assertTrue(RequestContext.isSameDomainOrSubdomain("cdn.site.example", "cdn.site.example"))
+    }
+
+    @Test
+    fun `drops redacted placeholder headers on same and cross origin requests`() {
+        val context = RequestContext(
+            targetUrl = "https://cdn.example.com/media.mp4",
+            pageUrl = "https://example.com/watch/1",
+            baseHeaders = mapOf(
+                "Authorization" to "[REDACTED]",
+                "X-Auth-Token" to "[REDACTED]",
+                "Cookie" to "[REDACTED]",
+                "User-Agent" to "VRKA-Agent",
+            ),
+        )
+
+        val sameOrigin = context.resolveHeaders("https://cdn.example.com/media.mp4")
+        assertFalse(sameOrigin.containsKey("Authorization"))
+        assertFalse(sameOrigin.containsKey("X-Auth-Token"))
+        assertFalse(sameOrigin.containsKey("Cookie"))
+        assertEquals("VRKA-Agent", sameOrigin["User-Agent"])
+        assertEquals("https://example.com/watch/1", sameOrigin["Referer"])
+
+        val crossOrigin = context.resolveHeaders("https://other.example.com/media.mp4")
+        assertFalse(crossOrigin.values.any { it.contains("[REDACTED]", ignoreCase = true) })
+        assertEquals("VRKA-Agent", crossOrigin["User-Agent"])
     }
 }

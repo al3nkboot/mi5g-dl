@@ -82,6 +82,7 @@ class DiagnosticStore(
     private val file = File(filesDir, FILE_NAME)
     private val _entries = MutableStateFlow<List<DiagnosticEntry>>(emptyList())
     val entries: StateFlow<List<DiagnosticEntry>> = _entries.asStateFlow()
+    private var initialized = false
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -92,7 +93,7 @@ class DiagnosticStore(
     suspend fun record(entry: DiagnosticEntry) {
         val sanitized = sanitizeEntry(entry)
         mutex.withLock {
-            val current = loadFromDisk()
+            val current = ensureLoadedLocked()
             val updated = (listOf(sanitized) + current.filterNot { it.id == sanitized.id })
                 .take(MAX_ENTRIES)
             saveToDisk(updated)
@@ -105,7 +106,9 @@ class DiagnosticStore(
             if (file.exists()) {
                 file.delete()
             }
+            cleanupLegacyResumeEventsFiles()
             _entries.value = emptyList()
+            initialized = true
         }
     }
 
@@ -116,7 +119,7 @@ class DiagnosticStore(
     suspend fun clearUrlsForJob(jobId: String) {
         if (jobId.isBlank()) return
         mutex.withLock {
-            val current = loadFromDisk()
+            val current = ensureLoadedLocked()
             var changed = false
             val updated = current.map { entry ->
                 if (entry.jobId == jobId &&
@@ -137,11 +140,29 @@ class DiagnosticStore(
 
     private suspend fun load() {
         mutex.withLock {
+            ensureLoadedLocked()
+        }
+    }
+
+    private fun ensureLoadedLocked(): List<DiagnosticEntry> {
+        if (!initialized) {
+            cleanupLegacyResumeEventsFiles()
             val loaded = loadFromDisk()
             _entries.value = loaded
             // Rewrite legacy diagnostic files after sanitization so redacted URLs and
             // secrets do not remain recoverable in the persisted JSON.
             if (file.exists()) saveToDisk(loaded)
+            initialized = true
+        }
+        return _entries.value
+    }
+
+    private fun cleanupLegacyResumeEventsFiles() {
+        runCatching {
+            val legacy = File(filesDir, LEGACY_RESUME_FILE_NAME)
+            if (legacy.exists()) legacy.delete()
+            val legacyTmp = File(filesDir, "$LEGACY_RESUME_FILE_NAME.tmp")
+            if (legacyTmp.exists()) legacyTmp.delete()
         }
     }
 
@@ -283,6 +304,9 @@ class DiagnosticStore(
                     append("  }")
                 }
             }
+            if (!filesDir.exists()) {
+                filesDir.mkdirs()
+            }
             val tempFile = File(filesDir, "$FILE_NAME.tmp")
             tempFile.writeText(jsonText, Charsets.UTF_8)
             if (tempFile.exists()) {
@@ -322,6 +346,7 @@ class DiagnosticStore(
         const val MAX_DETAIL_LENGTH = 4000
         const val BROWSER_FALLBACK_METHOD = "Browser Fallback"
         private const val FILE_NAME = "diagnostics.json"
+        private const val LEGACY_RESUME_FILE_NAME = "resume_events.json"
 
         private val SAFE_QUERY_PARAMS = setOf(
             "v", "t", "list", "index", "start", "end", "page", "lang",

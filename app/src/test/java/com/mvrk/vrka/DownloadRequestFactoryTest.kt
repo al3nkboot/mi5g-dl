@@ -158,7 +158,7 @@ class DownloadRequestFactoryTest {
         assertEquals("mp4", request.getOption("--merge-output-format"))
         assertEquals("sponsor,selfpromo", request.getOption("--sponsorblock-remove"))
         val command = request.buildCommand()
-        assertTrue(command.any { it == "Cookie:session=private" })
+        assertFalse("Cookie must never appear in --add-header", command.any { it.startsWith("Cookie:", ignoreCase = true) })
         assertTrue(command.any { it == "Referer:https://example.test/watch" })
         assertFalse(command.any { "X-Forwarded-For" in it })
     }
@@ -343,10 +343,43 @@ class DownloadRequestFactoryTest {
         val argv = request.buildCommand()
         assertTrue(argv.contains(url))
         assertEquals(1, argv.count { it == url })
+        assertTrue(argv.contains("--ignore-config"))
+        assertTrue(argv.contains("--no-update"))
+        assertTrue(argv.contains("--no-playlist"))
         assertTrue(argv.contains("--limit-rate"))
         assertTrue(argv.contains("2M"))
         assertTrue(argv.contains("--progress"))
+        val outputIndex = argv.lastIndexOf("-o")
+        assertTrue(outputIndex > argv.indexOf("--limit-rate"))
+        assertEquals(argv.size - 3, outputIndex)
         assertTrue(argv.any { it.startsWith("-o") || it == "-o" })
+    }
+
+    @Test
+    fun customCommandRejectsOptparsePrefixBypassInAssembledValidation() {
+        val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            DownloadRequestFactory.customCommand(
+                DownloadJob(
+                    id = "bad-custom",
+                    request = DownloadRequest(
+                        url = URL,
+                        commandTemplateId = "template-bad",
+                        commandTemplateName = "Abbrev",
+                        commandTemplateArguments = listOf("--no-check-c"),
+                    ),
+                ),
+                staging,
+            )
+        }
+        assertTrue(error.message.orEmpty().contains("allowlist"))
+
+        val assembledError = CustomCommandPolicy.validateAssembledCommand(
+            argv = listOf("--ignore-config", "--no-update", "--pat=/sdcard/escape", "-o", File(staging, "out.mp4").absolutePath, URL),
+            expectedUrls = listOf(URL),
+            expectedStagingDirectory = staging,
+            requireOutputLast = true,
+        )
+        assertTrue(assembledError.orEmpty().contains("unapproved option"))
     }
 
     @Test
@@ -494,6 +527,7 @@ class DownloadRequestFactoryTest {
             ),
         )
         assertTrue(mp3Request.hasOption("--embed-thumbnail"))
+        assertEquals("jpg", mp3Request.getOption("--convert-thumbnails"))
 
         val opusRequest = built(
             DownloadRequest(
@@ -504,10 +538,34 @@ class DownloadRequestFactoryTest {
             ),
         )
         assertTrue(opusRequest.hasOption("--embed-thumbnail"))
+        assertEquals("jpg", opusRequest.getOption("--convert-thumbnails"))
+
+        val videoRequest = built(
+            DownloadRequest(
+                url = URL,
+                mode = MediaMode.VIDEO,
+                quality = VideoQuality.P1080,
+                embedThumbnail = true,
+            ),
+        )
+        assertTrue(videoRequest.hasOption("--embed-thumbnail"))
+        assertEquals("jpg", videoRequest.getOption("--convert-thumbnails"))
+
+        val videoNoThumbRequest = built(
+            DownloadRequest(
+                url = URL,
+                mode = MediaMode.VIDEO,
+                quality = VideoQuality.P1080,
+                embedThumbnail = false,
+            ),
+        )
+        assertFalse(videoNoThumbRequest.hasOption("--embed-thumbnail"))
     }
 
     @Test
     fun diagnosticCommandRecordsTheRealFlagsAndRedactsHeaderValues() {
+        val cookieRoot = File(staging, "cookies").apply { mkdirs() }
+        val cookieFile = File(cookieRoot, "sample.txt").apply { writeText("# Netscape HTTP Cookie File\n") }
         val request = DownloadRequestFactory.sizeEstimate(
             DownloadRequest(
                 url = URL,
@@ -516,6 +574,9 @@ class DownloadRequestFactoryTest {
                     "Accept-Language" to "en-US",
                 ),
             ),
+            cookieJarFile = cookieFile,
+            cookieJarRoot = cookieRoot,
+            egressProxyUrl = "http://user:pass@127.0.0.1:43210",
         )
 
         val command = DownloadRequestFactory.diagnosticCommand(request)
@@ -525,10 +586,13 @@ class DownloadRequestFactoryTest {
         assertTrue(command.contains("--dump-single-json"))
         assertTrue(command.contains("--socket-timeout 10"))
         assertTrue(command.contains("--retries 2"))
-        assertTrue(command.contains("Cookie:<redacted>"))
+        assertFalse(command.contains("Cookie:", ignoreCase = true))
         assertTrue(command.contains("Accept-Language:<redacted>"))
         assertFalse(command.contains("super-secret-token"))
         assertFalse(command.contains("en-US"))
+        assertTrue(command.contains("--cookies <redacted>"))
+        assertTrue(command.contains("--proxy <redacted>"))
+        assertFalse(command.contains("user:pass"))
         assertTrue(command.contains(URL))
     }
 
@@ -583,6 +647,40 @@ class DownloadRequestFactoryTest {
         // Ensure NFC normalization
         val isNfc = java.text.Normalizer.isNormalized(stem, java.text.Normalizer.Form.NFC)
         assertTrue("Stem must be valid NFC normalized Unicode", isNfc)
+    }
+
+    @Test
+    fun browserFallbackRequestSetsProvenanceOriginScopeAndYtDlpCommandArgs() {
+        val base = DownloadRequest(
+            url = "https://page.example.com/watch/42",
+            mode = MediaMode.VIDEO,
+            quality = VideoQuality.P1080,
+            isPlaylist = false,
+            customHeaders = mapOf("X-Custom" to "user-only"),
+        )
+        val fallbackReq = DownloadRequestFactory.browserFallbackRequest(
+            request = base,
+            mediaUrl = "https://cdn.example.com/media/video.mp4?token=abc",
+            headers = mapOf(
+                "User-Agent" to "FallbackAgent/1.0",
+                "Referer" to "https://page.example.com/watch/42",
+                "Cookie" to "sid=ok",
+                "Authorization" to "[REDACTED]",
+            ),
+        )
+        assertTrue(fallbackReq.fromBrowserFallback)
+        assertEquals("https://cdn.example.com:443", fallbackReq.resolvedHeadersOrigin)
+        assertFalse(fallbackReq.resolvedHeaders.values.any { it.contains("[REDACTED]") })
+        assertFalse(fallbackReq.resolvedHeaders.containsKey("Authorization"))
+        assertEquals("sid=ok", fallbackReq.resolvedHeaders["Cookie"])
+
+        val cmd = built(fallbackReq).buildCommand()
+        assertEquals("https://cdn.example.com/media/video.mp4?token=abc", cmd.last())
+        assertTrue(cmd.contains("--no-playlist"))
+        assertFalse("Cookie must never appear in --add-header", cmd.any { it.startsWith("Cookie:", ignoreCase = true) })
+        assertTrue(cmd.any { it == "User-Agent:FallbackAgent/1.0" })
+        assertTrue(cmd.any { it == "Referer:https://page.example.com/watch/42" })
+        assertFalse(cmd.any { it.contains("[REDACTED]") })
     }
 
     private fun built(request: DownloadRequest) =

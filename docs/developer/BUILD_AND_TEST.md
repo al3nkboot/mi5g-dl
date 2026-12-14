@@ -2,8 +2,8 @@
 
 ## Toolchain Requirements
 
-- **JDK:** JDK 17+ (Android Studio JBR recommended)
-- **Compile SDK:** Android API 37, minor level 2 (`compileSdk = 37`, `minorApiLevel = 2` required by GeckoView 159 metadata)
+- **JDK:** JDK 21 recommended (JDK 17+ minimum for AGP 9.2; `compileOptions` targets Java 17 bytecode)
+- **Compile SDK:** Android API 37, minor level 2 (`compileSdk = 37`, `minorApiLevel = 2` required by GeckoView 161 metadata)
 - **Target / Min SDK:** `targetSdk = 36` / `minSdk = 26`
 - **Target ABI:** `arm64-v8a` only
 - **Android Build-Tools:** 36.0.0+ (`apksigner`, `zipalign`, `aapt2`)
@@ -30,16 +30,16 @@ Always keep `--dependency-verification=strict` enabled when running verification
 
 ### Windows (PowerShell)
 ```powershell
-.\gradlew.bat --no-daemon --no-configuration-cache --dependency-verification=strict `
-  testDebugUnitTest lintDebug lintRelease compileDebugAndroidTestKotlin compileReleaseKotlin `
-  assembleDebug assembleDebugAndroidTest assembleDevRelease
+.\gradlew.bat --no-daemon --no-configuration-cache --dependency-verification=strict --max-workers=2 `
+  testDebugUnitTest compileDebugAndroidTestKotlin compileReleaseKotlin `
+  lintDevRelease lintRelease assembleDevRelease
 ```
 
 ### Linux / macOS (Bash)
 ```bash
 ./gradlew --no-daemon --no-configuration-cache --dependency-verification=strict \
-  testDebugUnitTest lintDebug lintRelease compileDebugAndroidTestKotlin compileReleaseKotlin \
-  assembleDebug assembleDebugAndroidTest assembleDevRelease
+  testDebugUnitTest compileDebugAndroidTestKotlin compileReleaseKotlin \
+  lintDevRelease lintRelease assembleDevRelease
 ```
 
 Confirm lockfile hygiene afterward:
@@ -56,7 +56,7 @@ git diff --check
 | `devRelease` | Yes (`minify + shrinkResources`) | Debug keystore | No | `app/build/outputs/apk/devRelease/` + `mapping.txt` |
 | `release` | Yes (`minify + shrinkResources`) | Production `.p12` keystore | Explicit credentials required | `app/build/outputs/apk/release/app-release.apk` |
 
-Production signing properties (`signing.properties`) are **never** committed to Git and **never** loaded by `debug`, `devRelease`, unit tests, or CI jobs. They are read only when an explicit production signing task (`assembleRelease`, `packageRelease`, `validateSigningRelease`, etc.) is invoked via `VRKA_SIGNING_PROPERTIES`, root `signing.properties`, or `~/.vrka-android-signing/signing.properties`.
+Production signing properties (`signing.properties`) are **never** committed to Git and **never** loaded by `debug`, `devRelease`, unit tests, or CI jobs. Unsigned release APKs can be built with `-PvrkaUnsignedRelease=true assembleRelease` for offline `zipalign` + `apksigner` signing; Gradle loads signing credentials only when explicit production signing properties are configured.
 
 ## API 36 Emulator Provider Instrumentation Tests
 
@@ -77,3 +77,8 @@ With an API 36 Android emulator running (supporting `arm64-v8a` translation or n
 ## Updating Locked Dependencies
 
 See [Dependency Management](../DEPENDENCY_MANAGEMENT.md) before modifying dependency coordinates or versions in `app/build.gradle.kts` or `.github/workflows/ci.yml`.
+
+## Gradle & CI Supply-Chain Audit
+
+- **Wrapper & CI (`ce460bf`):** Pinned Gradle `9.4.1` `distributionSha256Sum` in `gradle/wrapper/gradle-wrapper.properties` and added commit-pinned `gradle/actions/wrapper-validation` (`v4`) to both CI jobs in `.github/workflows/ci.yml`. All workflow actions are pinned to 40-character commit SHAs, top-level permissions are `contents: read`, and no signing secrets are exposed in CI.
+- **Dependencies (`2eb669a`, `2ad0b7d`, `be2004c`, `49e45af`):** Updated GeckoView (`161.0.20261118180411`), Compose BOM (`2026.11.01`) & AndroidX, BouncyCastle (`1.87`), Coroutines (`1.11.0`), OkHttp (`5.5.1`), and test dependencies (`Robolectric 4.18.1`, `androidx.test`), with `app/gradle.lockfile` and `gradle/verification-metadata.xml` regenerated and verified under `--dependency-verification=strict`.

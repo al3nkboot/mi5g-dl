@@ -5,6 +5,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.FileUtils
+import android.os.ParcelFileDescriptor
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -12,10 +15,15 @@ import android.util.Log
 import com.mvrk.vrka.storage.JobJsonCodec
 import com.mvrk.vrka.storage.PublicationStore
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.URLConnection
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
 internal data class PublishedOutput(
     val uri: Uri,
@@ -82,6 +90,75 @@ internal data class ProviderReadback(
     val size: Long,
     val sha256: String?,
 )
+
+internal data class RegionSample(
+    val offset: Long,
+    val length: Int,
+    val sha256: String,
+)
+
+internal class InsufficientDestinationSpaceException(
+    message: String,
+) : java.io.IOException(message)
+
+/**
+ * Computes SHA-256 digests over the first, middle, and last [windowBytes] regions (8 MiB default)
+ * using random-access channel seeks so large MediaStore outputs are verified without reading
+ * gigabytes twice.
+ */
+internal object SampledIntegrityVerifier {
+    const val SAMPLE_WINDOW_BYTES = 8 * 1024 * 1024
+    private const val IO_BUFFER_BYTES = 256 * 1024
+
+    fun sampleRanges(totalSize: Long, windowBytes: Int = SAMPLE_WINDOW_BYTES): List<Pair<Long, Int>> {
+        if (totalSize <= 0L) return emptyList()
+        val window = minOf(windowBytes.toLong(), totalSize).coerceAtLeast(1L)
+        val firstOffset = 0L
+        val midOffset = ((totalSize - window) / 2L).coerceAtLeast(0L)
+        val lastOffset = (totalSize - window).coerceAtLeast(0L)
+        return linkedSetOf(firstOffset, midOffset, lastOffset)
+            .sorted()
+            .map { offset -> offset to minOf(window, totalSize - offset).toInt() }
+    }
+
+    fun sampleFile(file: File, windowBytes: Int = SAMPLE_WINDOW_BYTES): List<RegionSample> {
+        val totalSize = file.length()
+        if (totalSize <= 0L) return emptyList()
+        return FileInputStream(file).use { input ->
+            sampleChannel(input.channel, totalSize, windowBytes)
+        }
+    }
+
+    fun sampleChannel(
+        channel: FileChannel,
+        totalSize: Long,
+        windowBytes: Int = SAMPLE_WINDOW_BYTES,
+    ): List<RegionSample> {
+        if (totalSize <= 0L) return emptyList()
+        val buffer = ByteBuffer.allocate(IO_BUFFER_BYTES)
+        return sampleRanges(totalSize, windowBytes).map { (offset, length) ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            var remaining = length
+            var pos = offset
+            while (remaining > 0) {
+                buffer.clear()
+                if (remaining < buffer.capacity()) {
+                    buffer.limit(remaining)
+                }
+                val read = channel.read(buffer, pos)
+                if (read <= 0) {
+                    throw java.io.IOException("Unexpected EOF while sampling offset=$offset len=$length")
+                }
+                buffer.flip()
+                digest.update(buffer)
+                pos += read
+                remaining -= read
+            }
+            val hex = digest.digest().joinToString("") { "%02x".format(it) }
+            RegionSample(offset = offset, length = length, sha256 = hex)
+        }
+    }
+}
 
 internal enum class ContentVerification {
     HASH_VERIFIED,
@@ -161,6 +238,9 @@ internal interface PublicationStorageOps {
     fun queryDisplayName(uri: Uri): String?
     fun findPendingMediaStoreUri(pendingFilename: String): UriLookupResult
     fun readBack(uri: Uri): ProviderReadback? = null
+    fun openParcelFileDescriptor(uri: Uri, mode: String = "rw"): ParcelFileDescriptor? = null
+    fun readByteSamples(uri: Uri, totalSize: Long, windowBytes: Int): List<RegionSample>? = null
+    fun availableBytesForDestination(destinationTreeUri: String?): Long? = null
 
     fun existingMediaStoreNames(collection: Uri, relativePath: String): Set<String> {
         val projection = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -211,6 +291,64 @@ internal class DefaultPublicationStorageOps(private val context: Context) : Publ
 
     override fun openOutputStream(uri: Uri, mode: String): OutputStream? =
         context.contentResolver.openOutputStream(uri, mode)
+
+    override fun openParcelFileDescriptor(uri: Uri, mode: String): ParcelFileDescriptor? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, mode)
+    }.getOrNull()
+
+    override fun readByteSamples(uri: Uri, totalSize: Long, windowBytes: Int): List<RegionSample>? = runCatching {
+        val pfd = openParcelFileDescriptor(uri, "r") ?: return null
+        pfd.use { descriptor ->
+            FileInputStream(descriptor.fileDescriptor).use { input ->
+                SampledIntegrityVerifier.sampleChannel(input.channel, totalSize, windowBytes)
+            }
+        }
+    }.getOrNull()
+
+    override fun availableBytesForDestination(destinationTreeUri: String?): Long? = runCatching {
+        if (destinationTreeUri.isNullOrBlank()) {
+            @Suppress("DEPRECATION")
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (dir != null && dir.exists()) {
+                return@runCatching StatFs(dir.path).availableBytes
+            }
+            val external = Environment.getExternalStorageDirectory()
+            if (external != null && external.exists()) {
+                return@runCatching StatFs(external.path).availableBytes
+            }
+            return@runCatching null
+        }
+        val tree = Uri.parse(destinationTreeUri)
+        val authority = tree.authority ?: return@runCatching null
+        val rootsUri = DocumentsContract.buildRootsUri(authority)
+        val rootDocId = DocumentsContract.getTreeDocumentId(tree).substringBefore(':').ifBlank { null }
+        var fallbackAvailable: Long? = null
+        context.contentResolver.query(
+            rootsUri,
+            arrayOf(
+                DocumentsContract.Root.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Root.COLUMN_AVAILABLE_BYTES,
+            ),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndex(DocumentsContract.Root.COLUMN_DOCUMENT_ID)
+            val availCol = cursor.getColumnIndex(DocumentsContract.Root.COLUMN_AVAILABLE_BYTES)
+            if (availCol < 0) return@use
+            while (cursor.moveToNext()) {
+                if (cursor.isNull(availCol)) continue
+                val bytes = cursor.getLong(availCol)
+                if (bytes < 0L) continue
+                val rowDocId = if (idCol >= 0) cursor.getString(idCol)?.substringBefore(':') else null
+                if (rootDocId != null && rowDocId == rootDocId) {
+                    return@runCatching bytes
+                }
+                if (fallbackAvailable == null) fallbackAvailable = bytes
+            }
+        }
+        fallbackAvailable
+    }.getOrNull()
 
     override fun updateMediaStore(uri: Uri, values: ContentValues, displayName: String?, isPending: Boolean?): Int =
         context.contentResolver.update(uri, values, null, null)
@@ -564,6 +702,7 @@ internal class OutputPublisher(
         attemptNumber: Int = 1,
         batchId: String = "",
         shouldContinue: () -> Boolean = { true },
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         onPublished: (index: Int, total: Int) -> Unit = { _, _ -> },
     ): List<PublishedOutput> = synchronized(publishLock) {
         if (files.isEmpty()) return@synchronized emptyList()
@@ -573,6 +712,24 @@ internal class OutputPublisher(
         require(
             destination != null || !DestinationPolicy.requiresSafDestination(sdkInt),
         ) { runCatching { context.getString(R.string.error_destination_required) }.getOrNull() ?: "A destination folder is required." }
+
+        val requiredBytes = files.sumOf { (file, _) -> file.length().coerceAtLeast(0L) }
+        val requiredWithMargin = requiredBytes + (requiredBytes / 20L)
+        val availableBytes = runCatching { ops.availableBytesForDestination(destination) }.getOrNull()
+        if (requiredBytes > 0L && availableBytes != null && availableBytes >= 0L && availableBytes < requiredWithMargin) {
+            val primaryLabel = files.first().second.ifBlank { files.first().first.name }
+            val neededStr = runCatching {
+                android.text.format.Formatter.formatShortFileSize(context, requiredWithMargin)
+            }.getOrDefault("$requiredWithMargin B")
+            val availStr = runCatching {
+                android.text.format.Formatter.formatShortFileSize(context, availableBytes)
+            }.getOrDefault("$availableBytes B")
+            val message = runCatching {
+                context.getString(R.string.error_insufficient_storage_for_save, primaryLabel, neededStr, availStr)
+            }.getOrNull()
+                ?: "Not enough free storage space to save $primaryLabel (need $neededStr, $availStr free). The file was kept in app storage."
+            throw InsufficientDestinationSpaceException(message)
+        }
 
         val effectiveJobId = jobId.ifBlank { "standalone-${System.currentTimeMillis()}" }
         val effectiveBatchId = batchId.ifBlank { "batch-${UUID.randomUUID()}" }
@@ -616,9 +773,9 @@ internal class OutputPublisher(
         activeJournal.recordBatchIntents(batchEntries)
 
         return if (destination != null) {
-            publishToTreeBatch(files, Uri.parse(destination), capabilities, batchEntries, shouldContinue, onPublished)
+            publishToTreeBatch(files, Uri.parse(destination), capabilities, batchEntries, shouldContinue, onProgress, onPublished)
         } else {
-            publishToDownloadsBatch(files, batchEntries, shouldContinue, onPublished)
+            publishToDownloadsBatch(files, batchEntries, shouldContinue, onProgress, onPublished)
         }
         // Staging files are intentionally not deleted here. They remain the durable recovery
         // source until the manager confirms the terminal JobStore commit and journal
@@ -660,7 +817,6 @@ internal class OutputPublisher(
                 finalName
             }
             val pendingName = ".vrka_pending_${txId}_$actualFinalName"
-            val needsHash = strictIntegrityAudit || file.length() <= HASH_READBACK_THRESHOLD_BYTES
             PublicationEntry(
                 transactionId = txId,
                 jobId = jobId,
@@ -676,7 +832,7 @@ internal class OutputPublisher(
                 attemptNumber = attemptNumber,
                 attemptId = JobJsonCodec.attemptIdFor(jobId, attemptNumber),
                 batchId = batchId,
-                expectedSha256 = if (needsHash) runCatching { sha256(file) }.getOrNull() else null,
+                expectedSha256 = null,
                 verificationLevel = "",
                 providerCapabilitiesJson = capabilities?.toJson(),
             )
@@ -757,11 +913,14 @@ internal class OutputPublisher(
     }
 
     /**
-     * Compares provider bytes with the staged source. A provider that cannot be read back
-     * never yields a hash-verified or size-verified result.
+     * Compares provider bytes with the staged source after crash recovery or reconciliation.
+     * Recovery always runs full read-back verification when hash evidence or staging exists.
      */
     fun verifyProviderContent(entry: PublicationEntry, uri: Uri): ContentVerification {
-        val expectedSha = entry.expectedSha256
+        val stagedFile = entry.stagingPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf(File::isFile)
+        val expectedSha = entry.expectedSha256?.takeIf { it.isNotBlank() }
+            ?: stagedFile?.takeIf { entry.expectedSizeBytes <= 0L || it.length() == entry.expectedSizeBytes }
+                ?.let { runCatching { sha256(it) }.getOrNull() }
         if (expectedSha.isNullOrBlank() && entry.expectedSizeBytes > HASH_READBACK_THRESHOLD_BYTES) {
             val providerSize = runCatching { ops.getFileSize(uri) }.getOrDefault(-1L)
             return when {
@@ -1103,21 +1262,239 @@ internal class OutputPublisher(
      * - Files > 32 MiB with verified stream byte count and matching provider OpenableColumns.SIZE record `SIZE_VERIFIED`
      *   and never falsely promote to `HASH_VERIFIED`.
      */
-    private fun verifyProviderReadBack(entry: PublicationEntry, uri: Uri, file: File) {
+    private class ThrottledCopyProgress(
+        private val batchTotalBytes: Long,
+        private val onProgress: (Long, Long) -> Unit,
+    ) {
+        private var lastEmitMs: Long = Long.MIN_VALUE
+
+        fun reportStart() {
+            lastEmitMs = android.os.SystemClock.elapsedRealtime()
+            onProgress(0L, batchTotalBytes)
+        }
+
+        fun maybeReport(copiedTotal: Long, force: Boolean = false) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (force || lastEmitMs == Long.MIN_VALUE || (now - lastEmitMs) >= PROGRESS_INTERVAL_MS) {
+                lastEmitMs = now
+                onProgress(copiedTotal, batchTotalBytes)
+            }
+        }
+    }
+
+    private fun copyStagedFileToUri(
+        file: File,
+        uri: Uri,
+        entry: PublicationEntry,
+        copiedBeforeFile: Long,
+        progressTracker: ThrottledCopyProgress,
+        shouldContinue: () -> Boolean,
+    ): Long {
+        val total = file.length()
+        val pfd = ops.openParcelFileDescriptor(uri, "w") ?: ops.openParcelFileDescriptor(uri, "rw")
+        if (pfd != null) {
+            pfd.use { descriptor ->
+                FileInputStream(file).use { srcIn ->
+                    FileOutputStream(descriptor.fileDescriptor).use { dstOut ->
+                        val srcChannel = srcIn.channel
+                        val dstChannel = dstOut.channel
+                        var copied = 0L
+                        var lastJournalCheckpoint = 0L
+                        var useChannelLoop = true
+                        while (useChannelLoop && copied < total) {
+                            if (!shouldContinue()) {
+                                throw java.util.concurrent.CancellationException("Publication cancelled")
+                            }
+                            val chunk = minOf(COPY_CHUNK_BYTES, total - copied)
+                            val transferred = try {
+                                srcChannel.transferTo(copied, chunk, dstChannel)
+                            } catch (error: java.io.IOException) {
+                                if (copied == 0L) {
+                                    useChannelLoop = false
+                                    0L
+                                } else {
+                                    throw error
+                                }
+                            }
+                            if (!useChannelLoop) break
+                            if (transferred <= 0L) {
+                                if (copied == 0L) {
+                                    useChannelLoop = false
+                                    break
+                                }
+                                // Fallback for partial remainder when transferTo stops early.
+                                val fallbackBuf = ByteBuffer.allocate(STREAM_BUFFER_BYTES)
+                                val remaining = copyRemainingWithBuffer(
+                                    srcChannel = srcChannel,
+                                    dstChannel = dstChannel,
+                                    startPos = copied,
+                                    total = total,
+                                    buffer = fallbackBuf,
+                                    entry = entry,
+                                    copiedBeforeFile = copiedBeforeFile,
+                                    lastCheckpointStart = lastJournalCheckpoint,
+                                    progressTracker = progressTracker,
+                                    shouldContinue = shouldContinue,
+                                )
+                                copied = remaining
+                                break
+                            }
+                            copied += transferred
+                            progressTracker.maybeReport(copiedBeforeFile + copied)
+                            if (copied < total && (copied - lastJournalCheckpoint) >= JOURNAL_CHECKPOINT_BYTES) {
+                                lastJournalCheckpoint = copied
+                                activeJournal.updateDataCopied(entry.transactionId, copied)
+                            }
+                        }
+                        if (!useChannelLoop) {
+                            if (sdkInt >= Build.VERSION_CODES.Q &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ) {
+                                FileUtils.copy(srcIn.fd, descriptor.fileDescriptor)
+                                copied = total
+                            } else {
+                                copied = copyRemainingWithBuffer(
+                                    srcChannel = srcChannel,
+                                    dstChannel = dstChannel,
+                                    startPos = 0L,
+                                    total = total,
+                                    buffer = ByteBuffer.allocate(STREAM_BUFFER_BYTES),
+                                    entry = entry,
+                                    copiedBeforeFile = copiedBeforeFile,
+                                    lastCheckpointStart = 0L,
+                                    progressTracker = progressTracker,
+                                    shouldContinue = shouldContinue,
+                                )
+                            }
+                            progressTracker.maybeReport(copiedBeforeFile + copied, force = true)
+                        }
+                        dstChannel.force(false)
+                        runCatching { descriptor.fileDescriptor.sync() }
+                        return copied
+                    }
+                }
+            }
+        }
+
+        val stream = checkNotNull(ops.openOutputStream(uri, "w")) {
+            if (entry.providerType == PublicationProviderType.SAF) {
+                "The selected folder could not be written."
+            } else {
+                "Android could not open the Downloads entry."
+            }
+        }
+        return stream.use { output ->
+            FileInputStream(file).use { input ->
+                val buffer = ByteArray(STREAM_BUFFER_BYTES)
+                var copied = 0L
+                var lastJournalCheckpoint = 0L
+                while (true) {
+                    if (!shouldContinue()) {
+                        throw java.util.concurrent.CancellationException("Publication cancelled")
+                    }
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    output.write(buffer, 0, read)
+                    copied += read
+                    progressTracker.maybeReport(copiedBeforeFile + copied)
+                    if (copied < total && (copied - lastJournalCheckpoint) >= JOURNAL_CHECKPOINT_BYTES) {
+                        lastJournalCheckpoint = copied
+                        activeJournal.updateDataCopied(entry.transactionId, copied)
+                    }
+                }
+                output.flush()
+                copied
+            }
+        }
+    }
+
+    private fun copyRemainingWithBuffer(
+        srcChannel: FileChannel,
+        dstChannel: FileChannel,
+        startPos: Long,
+        total: Long,
+        buffer: ByteBuffer,
+        entry: PublicationEntry,
+        copiedBeforeFile: Long,
+        lastCheckpointStart: Long,
+        progressTracker: ThrottledCopyProgress,
+        shouldContinue: () -> Boolean,
+    ): Long {
+        var copied = startPos
+        var lastCheckpoint = lastCheckpointStart
+        srcChannel.position(startPos)
+        while (copied < total) {
+            if (!shouldContinue()) {
+                throw java.util.concurrent.CancellationException("Publication cancelled")
+            }
+            buffer.clear()
+            val read = srcChannel.read(buffer)
+            if (read <= 0) break
+            buffer.flip()
+            while (buffer.hasRemaining()) {
+                dstChannel.write(buffer)
+            }
+            copied += read
+            progressTracker.maybeReport(copiedBeforeFile + copied)
+            if (copied < total && (copied - lastCheckpoint) >= JOURNAL_CHECKPOINT_BYTES) {
+                lastCheckpoint = copied
+                activeJournal.updateDataCopied(entry.transactionId, copied)
+            }
+        }
+        return copied
+    }
+
+    private data class VerificationOutcome(
+        val level: String,
+        val observedSha256: String?,
+    )
+
+    /**
+     * Verifies destination output without redundant full-file re-reads on MediaStore:
+     * - MediaStore happy path verifies exact size + 3-region (first/middle/last 8 MiB) SHA-256 samples.
+     * - SAF / external trees, strict audit, sample mismatches, or size mismatches escalate to full read-back.
+     */
+    private fun verifyDestinationIntegrity(
+        entry: PublicationEntry,
+        uri: Uri,
+        file: File,
+        asyncSourceSha256: CompletableFuture<String?>? = null,
+    ): VerificationOutcome {
         val providerSize = runCatching { ops.getFileSize(uri) }.getOrDefault(-1L)
         if (providerSize > 0L && providerSize != file.length()) {
+            // Escalate to full read-back inspection to confirm mismatch, then fail closed.
+            val evidence = readBack(uri)
             throw java.io.IOException(
-                "Provider size mismatch for ${entry.intendedFilename}: expected ${file.length()} bytes, found $providerSize bytes",
+                "Provider size mismatch for ${entry.intendedFilename}: expected ${file.length()} bytes, found ${evidence?.size ?: providerSize} bytes",
             )
         }
-        val requiresHash = strictIntegrityAudit ||
-            file.length() <= HASH_READBACK_THRESHOLD_BYTES ||
-            providerSize <= 0L
-        if (!requiresHash) {
-            activeJournal.updateVerification(entry.transactionId, "SIZE_VERIFIED", null)
-            return
+
+        val requiresFullReadback = strictIntegrityAudit ||
+            entry.providerType == PublicationProviderType.SAF
+
+        if (!requiresFullReadback) {
+            val observedSamples = runCatching {
+                ops.readByteSamples(uri, file.length(), SampledIntegrityVerifier.SAMPLE_WINDOW_BYTES)
+            }.getOrNull()
+            if (observedSamples != null) {
+                val expectedSamples = SampledIntegrityVerifier.sampleFile(file)
+                val sizesOk = providerSize == file.length() || file.length() == 0L || providerSize <= 0L
+                if (sizesOk && observedSamples == expectedSamples) {
+                    return VerificationOutcome(level = "SIZE_VERIFIED", observedSha256 = null)
+                }
+                // Size or sample mismatched: escalate to full read-back and fail closed.
+                readBack(uri)
+                throw java.io.IOException(
+                    "Provider sample verification mismatch for ${entry.intendedFilename}",
+                )
+            }
+            if (providerSize == file.length() && file.length() > HASH_READBACK_THRESHOLD_BYTES) {
+                return VerificationOutcome(level = "SIZE_VERIFIED", observedSha256 = null)
+            }
         }
+
         val expectedSha = entry.expectedSha256?.takeIf { it.isNotBlank() }
+            ?: runCatching { asyncSourceSha256?.get() }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: runCatching { sha256(file) }.getOrNull()
         val evidence = readBack(uri)
             ?: throw java.io.IOException(
@@ -1136,7 +1513,7 @@ internal class OutputPublisher(
                 "Provider readback hash mismatch for ${entry.intendedFilename}",
             )
         }
-        activeJournal.updateVerification(entry.transactionId, level, evidence.sha256)
+        return VerificationOutcome(level = level, observedSha256 = evidence.sha256)
     }
 
     private fun targetMediaStoreCollection(): Uri =
@@ -1149,6 +1526,9 @@ internal class OutputPublisher(
     private fun publishToDownloads(
         file: File,
         entry: PublicationEntry,
+        copiedBeforeFile: Long,
+        progressTracker: ThrottledCopyProgress,
+        shouldContinue: () -> Boolean,
     ): PublishedOutput {
         val mime = mimeType(entry.intendedFilename)
         val collection = targetMediaStoreCollection()
@@ -1167,18 +1547,32 @@ internal class OutputPublisher(
             "Android could not create the Downloads entry."
         }
         activeJournal.updateProviderCreated(entry.transactionId, uri.toString())
+        val sourceShaFuture = if (strictIntegrityAudit && entry.expectedSha256.isNullOrBlank()) {
+            CompletableFuture.supplyAsync { runCatching { sha256(file) }.getOrNull() }
+        } else {
+            null
+        }
         var verifiedContent = false
         try {
-            val bytes = checkNotNull(ops.openOutputStream(uri, "w")) { "Android could not open the Downloads entry." }.use { output ->
-                file.inputStream().buffered().use { input -> input.copyTo(output) }
-            }
+            val bytes = copyStagedFileToUri(
+                file = file,
+                uri = uri,
+                entry = entry,
+                copiedBeforeFile = copiedBeforeFile,
+                progressTracker = progressTracker,
+                shouldContinue = shouldContinue,
+            )
             if (file.length() > 0L && bytes != file.length()) {
                 throw java.io.IOException("Publication size mismatch: expected ${file.length()} bytes, wrote $bytes bytes")
             }
-            activeJournal.updateDataCopied(entry.transactionId, bytes)
-            verifyProviderReadBack(entry, uri, file)
+            val verification = verifyDestinationIntegrity(entry, uri, file, sourceShaFuture)
+            activeJournal.completeCopyAndVerification(
+                transactionId = entry.transactionId,
+                copiedBytes = bytes,
+                verificationLevel = verification.level,
+                observedSha256 = verification.observedSha256,
+            )
             verifiedContent = true
-            activeJournal.updateValidated(entry.transactionId)
             val finalized = finalizeMediaStore(uri, entry.intendedFilename)
             val inspection = inspectMediaStoreOutput(uri, entry.intendedFilename, entry.pendingFilename)
             if (!finalized || inspection.status != ProviderObjectStatus.VERIFIED) {
@@ -1187,12 +1581,15 @@ internal class OutputPublisher(
                 )
             }
             val observedName = inspection.displayName
-            if (!observedName.isNullOrBlank() && observedName != entry.intendedFilename) {
-                activeJournal.updateIntendedFilename(entry.transactionId, observedName)
-            }
-            activeJournal.updateFinalized(entry.transactionId)
+                ?.takeIf { it.isNotBlank() && it != entry.intendedFilename }
+            activeJournal.completeFinalization(
+                transactionId = entry.transactionId,
+                intendedFilename = observedName,
+                newUri = null,
+            )
             return PublishedOutput(uri, bytes, file.extension, entry.transactionId, entry.batchId)
         } catch (error: Throwable) {
+            sourceShaFuture?.cancel(true)
             runCatching { activeJournal.markFailed(entry.transactionId, error.message.orEmpty()) }
             if (!verifiedContent) {
                 val deleted = runCatching { ops.deleteUri(uri) }.getOrDefault(false)
@@ -1213,10 +1610,15 @@ internal class OutputPublisher(
         files: List<Pair<File, String>>,
         batchEntries: List<PublicationEntry>,
         shouldContinue: () -> Boolean,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
         onPublished: (index: Int, total: Int) -> Unit,
     ): List<PublishedOutput> {
         val created = mutableListOf<Pair<Uri, String>>()
         val currentTransactions = mutableListOf<String>()
+        val batchTotalBytes = files.sumOf { (file, _) -> file.length().coerceAtLeast(0L) }
+        val progressTracker = ThrottledCopyProgress(batchTotalBytes, onProgress)
+        progressTracker.reportStart()
+        var copiedBeforeFile = 0L
         try {
             return files.mapIndexed { index, (file, _) ->
                 if (!shouldContinue()) throw java.util.concurrent.CancellationException("Publication cancelled")
@@ -1226,7 +1628,12 @@ internal class OutputPublisher(
                 val result = publishToDownloads(
                     file = file,
                     entry = entry,
+                    copiedBeforeFile = copiedBeforeFile,
+                    progressTracker = progressTracker,
+                    shouldContinue = shouldContinue,
                 )
+                copiedBeforeFile += result.bytes
+                progressTracker.maybeReport(copiedBeforeFile, force = index == files.lastIndex)
                 created += result.uri to entry.transactionId
                 onPublished(index, files.size)
                 result
@@ -1261,10 +1668,15 @@ internal class OutputPublisher(
         capabilities: SafCapabilities?,
         batchEntries: List<PublicationEntry>,
         shouldContinue: () -> Boolean,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
         onPublished: (index: Int, total: Int) -> Unit,
     ): List<PublishedOutput> {
         val createdByTx = linkedMapOf<String, Uri>()
         val currentTransactions = mutableListOf<String>()
+        val batchTotalBytes = files.sumOf { (file, _) -> file.length().coerceAtLeast(0L) }
+        val progressTracker = ThrottledCopyProgress(batchTotalBytes, onProgress)
+        progressTracker.reportStart()
+        var copiedBeforeFile = 0L
         try {
             return files.mapIndexed { index, (file, _) ->
                 if (!shouldContinue()) throw java.util.concurrent.CancellationException("Publication cancelled")
@@ -1324,11 +1736,22 @@ internal class OutputPublisher(
                 createdByTx[entry.transactionId] = uri
                 activeJournal.updateProviderCreated(entry.transactionId, uri.toString())
 
+                val sourceShaFuture = if (entry.expectedSha256.isNullOrBlank()) {
+                    CompletableFuture.supplyAsync { runCatching { sha256(file) }.getOrNull() }
+                } else {
+                    null
+                }
                 val bytes = try {
-                    checkNotNull(ops.openOutputStream(uri, "w")) { "The selected folder could not be written." }.use { output ->
-                        file.inputStream().buffered().use { input -> input.copyTo(output) }
-                    }
+                    copyStagedFileToUri(
+                        file = file,
+                        uri = uri,
+                        entry = entry,
+                        copiedBeforeFile = copiedBeforeFile,
+                        progressTracker = progressTracker,
+                        shouldContinue = shouldContinue,
+                    )
                 } catch (error: Throwable) {
+                    sourceShaFuture?.cancel(true)
                     runCatching { activeJournal.markFailed(entry.transactionId, error.message.orEmpty()) }
                     val deleted = runCatching { ops.deleteSafDocument(uri) }.getOrDefault(false)
                     if (!deleted && inspectOutput(entry.copy(providerUri = uri.toString())).status != ProviderObjectStatus.ABSENT) {
@@ -1342,6 +1765,7 @@ internal class OutputPublisher(
                     throw error
                 }
                 if (file.length() > 0L && bytes != file.length()) {
+                    sourceShaFuture?.cancel(true)
                     val mismatch = java.io.IOException("SAF output size mismatch: expected ${file.length()} bytes, wrote $bytes bytes")
                     runCatching { activeJournal.markFailed(entry.transactionId, mismatch.message.orEmpty()) }
                     val deleted = runCatching { ops.deleteSafDocument(uri) }.getOrDefault(false)
@@ -1355,10 +1779,10 @@ internal class OutputPublisher(
                     }
                     throw mismatch
                 }
-                activeJournal.updateDataCopied(entry.transactionId, bytes)
-                try {
-                    verifyProviderReadBack(entry, uri, file)
+                val verification = try {
+                    verifyDestinationIntegrity(entry, uri, file, sourceShaFuture)
                 } catch (error: Throwable) {
+                    sourceShaFuture?.cancel(true)
                     runCatching { activeJournal.markFailed(entry.transactionId, error.message.orEmpty()) }
                     val deleted = runCatching { ops.deleteSafDocument(uri) }.getOrDefault(false)
                     if (!deleted && inspectOutput(entry.copy(providerUri = uri.toString())).status != ProviderObjectStatus.ABSENT) {
@@ -1371,7 +1795,12 @@ internal class OutputPublisher(
                     }
                     throw error
                 }
-                activeJournal.updateValidated(entry.transactionId)
+                activeJournal.completeCopyAndVerification(
+                    transactionId = entry.transactionId,
+                    copiedBytes = bytes,
+                    verificationLevel = verification.level,
+                    observedSha256 = verification.observedSha256,
+                )
 
                 val finalization = if (directFinalName) {
                     val lookup = findSafUriByName(tree, entry.intendedFilename)
@@ -1402,7 +1831,13 @@ internal class OutputPublisher(
                 }
                 val finalUri = finalization.uri
                 createdByTx[entry.transactionId] = finalUri
-                activeJournal.updateFinalized(entry.transactionId, finalUri.toString())
+                activeJournal.completeFinalization(
+                    transactionId = entry.transactionId,
+                    intendedFilename = null,
+                    newUri = finalUri.toString(),
+                )
+                copiedBeforeFile += bytes
+                progressTracker.maybeReport(copiedBeforeFile, force = index == files.lastIndex)
                 onPublished(index, files.size)
                 PublishedOutput(finalUri, bytes, file.extension, entry.transactionId, entry.batchId)
             }
@@ -1458,6 +1893,10 @@ internal class OutputPublisher(
 
     companion object {
         internal const val HASH_READBACK_THRESHOLD_BYTES = 32L * 1024L * 1024L
+        internal const val COPY_CHUNK_BYTES = 6L * 1024L * 1024L
+        internal const val STREAM_BUFFER_BYTES = 256 * 1024
+        internal const val PROGRESS_INTERVAL_MS = 250L
+        internal const val JOURNAL_CHECKPOINT_BYTES = 64L * 1024L * 1024L
         private const val MAX_EXISTING_NAMES = 10_000
 
         fun guessMimeType(name: String?): String {
@@ -1544,28 +1983,77 @@ internal object OutputNameAllocator {
 
 internal object SafeOutputNames {
     private const val MAX_STEM_BYTES = 120
+    private val RESERVED_DEVICE_NAMES = setOf(
+        "con", "prn", "aux", "nul",
+        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    )
+    private val STRIPPABLE_MEDIA_EXTENSIONS = setOf(
+        "mp4", "mkv", "webm", "mov", "m4v", "flv", "3gp", "ts", "mts", "m2ts",
+        "mp3", "aac", "flac", "wav", "ogg", "m4a", "opus", "wma",
+        "m3u8", "mpd", "srt", "vtt", "ass", "ssa", "part", "tmp", "bin",
+    )
+    private val BIDI_AND_FORMAT_CONTROL_CHARS = setOf(
+        '\u200E', '\u200F', '\u202A', '\u202B', '\u202C', '\u202D', '\u202E',
+        '\u2066', '\u2067', '\u2068', '\u2069', '\uFEFF',
+    )
 
     fun sanitize(requestedName: String, actualExtension: String): String {
         val extension = actualExtension
             .lowercase()
             .filter(Char::isLetterOrDigit)
             .take(10)
+        val rawWithoutMatchingExt = stripMatchingExtension(requestedName.trim(), extension)
         val normalized = java.text.Normalizer.normalize(
-            requestedName.substringBeforeLast('.', requestedName),
+            rawWithoutMatchingExt,
             java.text.Normalizer.Form.NFC,
         )
-        val rawStem = normalized
-            .map { character ->
-                if (character.code < 32 || character in "\\/:*?\"<>|\r\n\t") '_' else character
+        val rawStem = buildString(normalized.length) {
+            for (character in normalized) {
+                val code = character.code
+                val isControl = code < 32 || code == 0x7F || code in 0x80..0x9F || character in BIDI_AND_FORMAT_CONTROL_CHARS
+                when {
+                    isControl -> append(' ')
+                    character in "\\/:*?\"<>|\r\n\t" -> append('_')
+                    else -> append(character)
+                }
             }
-            .joinToString("")
+        }
             .replace(Regex("\\s+"), " ")
+            .replace(Regex("\\.{2,}"), ".")
             .trim(' ', '.')
         val fallback = "Mi5GDl-" + System.currentTimeMillis().toString(36).takeLast(8)
-        val stem = truncateUtf8(rawStem.ifBlank { fallback }, MAX_STEM_BYTES)
+        val nonDotStem = if (rawStem.isBlank() || Regex("^\\.+$").matches(rawStem)) fallback else rawStem
+        val unreservedStem = neutralizeReservedName(nonDotStem)
+        var stem = truncateUtf8(unreservedStem, MAX_STEM_BYTES)
             .trim(' ', '.')
+            .let(::neutralizeReservedName)
             .ifBlank { fallback }
+        stem = truncateUtf8(stem, MAX_STEM_BYTES).trim(' ', '.').ifBlank { fallback }
         return if (extension.isBlank()) stem else "$stem.$extension"
+    }
+
+    private fun stripMatchingExtension(rawName: String, actualExtension: String): String {
+        if (actualExtension.isNotBlank() && rawName.endsWith(".$actualExtension", ignoreCase = true)) {
+            return rawName.dropLast(actualExtension.length + 1)
+        }
+        val dot = rawName.lastIndexOf('.')
+        if (dot > 0 && dot < rawName.length - 1) {
+            val candidateExt = rawName.substring(dot + 1).lowercase()
+            if (candidateExt in STRIPPABLE_MEDIA_EXTENSIONS) {
+                return rawName.substring(0, dot)
+            }
+        }
+        return rawName
+    }
+
+    private fun neutralizeReservedName(stem: String): String {
+        val leadingSegment = stem.substringBefore('.').trim().lowercase()
+        return if (leadingSegment in RESERVED_DEVICE_NAMES) {
+            "${stem}_media"
+        } else {
+            stem
+        }
     }
 
     private fun truncateUtf8(value: String, maxBytes: Int): String {
@@ -1573,7 +2061,130 @@ internal object SafeOutputNames {
         while (end > 0 && value.substring(0, end).toByteArray(Charsets.UTF_8).size > maxBytes) {
             end -= 1
         }
-        if (end > 0 && Character.isHighSurrogate(value[end - 1])) end -= 1
+        while (end > 0 && (Character.isHighSurrogate(value[end - 1]) || (end < value.length && Character.isLowSurrogate(value[end])))) {
+            end -= 1
+        }
         return value.substring(0, end)
     }
+}
+
+internal object FallbackOutputNaming {
+    private val GENERIC_EXACT_NAMES = setOf(
+        "master", "playlist", "index", "manifest", "stream", "video", "audio", "media",
+        "clip", "chunklist", "prog_index", "segment", "init", "download", "file", "untitled",
+        "browser verification", "watch", "embed", "player", "source",
+    )
+    private val GENERIC_INDEXED_REGEX = Regex(
+        """^(?:index|master|playlist|manifest|segment|seg|chunk|chunklist|prog_index|media|stream|video|audio)[_-]?\d*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val RESOLUTION_ONLY_REGEX = Regex("""^(?:\d{3,4}p|\d{2,4}x\d{2,4})$""", RegexOption.IGNORE_CASE)
+    private val OPAQUE_NUMERIC_ID_REGEX = Regex("""^\d{5,}$""")
+    private val OPAQUE_HEX_ID_REGEX = Regex("""^[0-9a-f]{12,}$""", RegexOption.IGNORE_CASE)
+    private val OPAQUE_UUID_REGEX = Regex(
+        """^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PLAYLIST_TEMPLATE_PREFIX_REGEX = Regex("""^\d{3}-""")
+
+    fun isGenericMediaName(raw: String): Boolean {
+        val cleaned = raw.trim()
+        if (cleaned.isBlank()) return true
+        val dotStripped = cleaned.substringBeforeLast('.', cleaned).takeIf {
+            cleaned.contains('.') && cleaned.substringAfterLast('.').length <= 6
+        } ?: cleaned
+        val lower = dotStripped.trim().lowercase()
+        if (lower.isBlank()) return true
+        if (lower in GENERIC_EXACT_NAMES) return true
+        if (GENERIC_INDEXED_REGEX.matches(lower)) return true
+        if (RESOLUTION_ONLY_REGEX.matches(lower)) return true
+        if (OPAQUE_NUMERIC_ID_REGEX.matches(lower)) return true
+        if (OPAQUE_HEX_ID_REGEX.matches(lower)) return true
+        if (OPAQUE_UUID_REGEX.matches(lower)) return true
+        return false
+    }
+
+    fun shouldAcceptExtractorTitle(job: DownloadJob, candidateTitle: String): Boolean {
+        val cleaned = candidateTitle.trim()
+        if (cleaned.isBlank() || cleaned.equals("Browser verification", ignoreCase = true)) {
+            return false
+        }
+        if (job.request.explicitFilename.isNotBlank()) {
+            return false
+        }
+        if (job.request.fromBrowserFallback &&
+            job.request.browserTabTitle.isNotBlank() &&
+            !isGenericMediaName(job.request.browserTabTitle) &&
+            isGenericMediaName(cleaned)
+        ) {
+            return false
+        }
+        return true
+    }
+
+    fun resolveOutputName(
+        job: DownloadJob,
+        stagingFile: File,
+        index: Int,
+        total: Int,
+        contentDispositionFilename: String? = null,
+    ): String {
+        val actualExtension = stagingFile.extension
+        val explicit = sanitizeCandidate(job.request.explicitFilename)
+        val tabTitle = sanitizeCandidate(job.request.browserTabTitle)
+            ?.takeUnless { it.equals("Browser verification", ignoreCase = true) }
+        val extractorTitle = sanitizeCandidate(job.title)
+            ?.takeUnless { it.equals("Browser verification", ignoreCase = true) }
+        val cdTitle = sanitizeCandidate(contentDispositionFilename.orEmpty())
+        val host = runCatching { Uri.parse(job.request.url).host.orEmpty().removePrefix("www.") }
+            .getOrDefault("")
+            .takeIf(String::isNotBlank)
+
+        val isMultiItemPlaylist = total > 1 || (job.request.isPlaylist && job.request.playlistItemId == null)
+        if (isMultiItemPlaylist) {
+            val stagingStem = stagingFile.nameWithoutExtension
+                .replace(PLAYLIST_TEMPLATE_PREFIX_REGEX, "")
+                .trim()
+                .takeIf { it.isNotBlank() && it != "media" && !isGenericMediaName(it) }
+            val collectionStem = explicit
+                ?: extractorTitle?.takeUnless(::isGenericMediaName)
+                ?: sanitizeCandidate(job.request.playlistTitle)
+                ?: tabTitle?.takeUnless(::isGenericMediaName)
+                ?: host
+                ?: "Mi5GDl-${job.id.take(8)}"
+            val itemStem = when {
+                stagingStem != null && total > 1 -> stagingStem
+                explicit != null -> "$explicit ${index + 1}"
+                else -> "$collectionStem ${index + 1}"
+            }
+            return SafeOutputNames.sanitize(itemStem, actualExtension)
+        }
+
+        val stem = if (explicit != null) {
+            explicit
+        } else if (job.request.fromBrowserFallback) {
+            tabTitle?.takeUnless(::isGenericMediaName)
+                ?: extractorTitle?.takeUnless(::isGenericMediaName)
+                ?: cdTitle?.takeUnless(::isGenericMediaName)
+                ?: tabTitle
+                ?: extractorTitle
+                ?: cdTitle
+                ?: host
+                ?: "Mi5GDl-${job.id.take(8)}"
+        } else {
+            extractorTitle?.takeUnless(::isGenericMediaName)
+                ?: cdTitle?.takeUnless(::isGenericMediaName)
+                ?: tabTitle?.takeUnless(::isGenericMediaName)
+                ?: extractorTitle
+                ?: cdTitle
+                ?: tabTitle
+                ?: host
+                ?: "Mi5GDl-${job.id.take(8)}"
+        }
+        return SafeOutputNames.sanitize(stem, actualExtension)
+    }
+
+    private fun sanitizeCandidate(raw: String): String? =
+        GeckoMediaBridge.sanitizeTextField(raw, GeckoMediaBridge.MAX_TITLE_CHARS)
+            .takeIf { it.isNotBlank() }
 }
