@@ -142,7 +142,7 @@ class BrowserFallbackFilenamePolicyTest {
 
         // Dot segments & empty -> safe fallback
         val dotsOnly = SafeOutputNames.sanitize("...", "mp4")
-        assertTrue(dotsOnly.startsWith("VRKA-"))
+        assertTrue(dotsOnly.startsWith("Mi5GDl-"))
         assertTrue(dotsOnly.endsWith(".mp4"))
 
         // Reserved device names -> neutralized
