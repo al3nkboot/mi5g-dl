@@ -309,6 +309,21 @@ class SupplyChainPolicyTest {
             "www.opensourcealternatives.to",
             "cdn.jsdelivr.net",
             "img.shields.io",
+            "paypal.me",
+            "x.com",
+            // Mi5G test fixtures for share/playlist/update URL handling
+            "soundcloud.com",
+            "artist.bandcamp.com",
+            "i.ytimg.com",
+            "en.wikipedia.org",
+            "www.tiktok.com",
+            "vm.tiktok.com",
+            "a.com",
+            "b.com",
+            "evil.com",
+            "www.youtube-nocookie.com",
+            "notyoutube.com",
+            "rr1.googlevideo.com",
             "vrka.org",
             "www.gnu.org",
             "www.apache.org",
@@ -468,6 +483,6 @@ class SupplyChainPolicyTest {
         assertTrue(build.contains("tools/repack_ffmpeg_16kb.py"))
         assertTrue(build.contains("third-party/libwebp-1.6.0-16kb/arm64-v8a"))
         assertTrue(build.contains("it.name.startsWith(\"merge\") && it.name.endsWith(\"NativeLibs\")"))
-        assertTrue(text(".github/workflows/ci.yml").contains("tools/verify_16kb_alignment.py"))
+        assertTrue(text("docs/upstream-workflows/ci.yml").contains("tools/verify_16kb_alignment.py"))
     }
 }

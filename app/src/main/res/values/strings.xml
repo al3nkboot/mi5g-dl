@@ -587,7 +587,7 @@ Are you sure you want to enable concurrent downloads?</string>
     <string name="btn_view_details">View Details</string>
     <string name="desc_custom_commands_disabled">Disabled • normal Mi5G Dl download options are used</string>
     <string name="desc_custom_commands_enabled">Enabled • new downloads use the selected template</string>
-    <string name="desc_custom_commands_helper">Templates are argument lists, not shell commands. Mi5G Dl controls the staging path. A failed eligible custom attempt can still use Browser Fallback, which uses its standard yt-dlp handoff and ignores the template. Unsafe output paths, shell hooks, and credential-bearing headers are blocked.</string>
+    <string name="desc_custom_commands_helper">Templates are argument lists, not shell commands. Mi5G Dl controls where files are staged. A failed eligible custom attempt can still use Browser Fallback, which uses its standard yt-dlp handoff and ignores the template. Unsafe output paths, shell hooks, and credential-bearing headers are blocked.</string>
     <string name="desc_size_confirmation_helper">Uses yt-dlp metadata only; nothing is downloaded to calculate the size. Approximate values are labeled as approximate.</string>
     <string name="label_log_tail">Log Tail:</string>
     <string name="msg_session_cleared">Session cleared successfully</string>
