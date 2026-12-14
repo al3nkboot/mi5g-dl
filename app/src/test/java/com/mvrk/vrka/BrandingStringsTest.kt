@@ -9,10 +9,10 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * User-visible product-name strings must say Mi5G Dl, not VRKA.
- * About credit and the upstream-updates heading are allowed to name VRKA.
+ * Only the About credit is allowed to name VRKA.
  */
 class BrandingStringsTest {
-    private val allowed = setOf("mi5g_about_credit", "mi5g_upstream_updates_title")
+    private val allowed = setOf("mi5g_about_credit")
 
     @Test
     fun productNameIsMi5GInEveryLocale() {

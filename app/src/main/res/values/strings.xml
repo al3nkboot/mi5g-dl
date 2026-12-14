@@ -616,7 +616,7 @@ Are you sure you want to enable concurrent downloads?</string>
     <string name="mi5g_heading_youtube">YouTube account (optional)</string>
     <string name="mi5g_heading_updates">Mi5G Dl App Updates</string>
     <string name="mi5g_heading_sync">Sync (Google Drive file)</string>
-    <string name="mi5g_upstream_updates_title">Upstream VRKA updates</string>
+    <string name="mi5g_upstream_updates_title">Upstream project updates</string>
     <string name="mi5g_upstream_updates_sub">Never installed over Mi5G Dl. Updates come only from github.com/al3nkboot/mi5g-dl and must be signed with the same key.</string>
     <string name="mi5g_trim_precise">Precise cut (slower, re-encodes at cut points)</string>
     <string name="pl_loading">Loading playlist…</string>

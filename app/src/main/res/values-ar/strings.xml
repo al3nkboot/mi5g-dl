@@ -620,7 +620,7 @@
     <string name="mi5g_heading_youtube">حساب يوتيوب (اختياري)</string>
     <string name="mi5g_heading_updates">تحديثات تطبيق Mi5G Dl</string>
     <string name="mi5g_heading_sync">المزامنة (ملف على Google Drive)</string>
-    <string name="mi5g_upstream_updates_title">تحديثات VRKA الأصلية</string>
+    <string name="mi5g_upstream_updates_title">تحديثات المشروع الأصلي</string>
     <string name="mi5g_upstream_updates_sub">لا تُثبَّت فوق Mi5G Dl. التحديثات تأتي فقط من github.com/al3nkboot/mi5g-dl ويجب أن تكون موقعة بالمفتاح نفسه.</string>
     <string name="mi5g_trim_precise">قص دقيق (أبطأ، يعيد الترميز عند نقاط القطع)</string>
     <string name="pl_loading">جارٍ تحميل قائمة التشغيل…</string>

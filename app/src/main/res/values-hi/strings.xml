@@ -617,7 +617,7 @@
     <string name="mi5g_support_paypal_title">Support developer on PayPal</string>
     <string name="mi5g_trim_precise">Precise cut (slower, re-encodes at cut points)</string>
     <string name="mi5g_upstream_updates_sub">Never installed over Mi5G Dl. Updates come only from github.com/al3nkboot/mi5g-dl and must be signed with the same key.</string>
-    <string name="mi5g_upstream_updates_title">Upstream VRKA updates</string>
+    <string name="mi5g_upstream_updates_title">Upstream project updates</string>
     <string name="pl_audio">Audio</string>
     <string name="pl_close">Close</string>
     <string name="pl_done">Playlist finished</string>
