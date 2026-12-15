@@ -129,8 +129,8 @@ class SupplyChainPolicyTest {
         val security = text("SECURITY.md")
         val version = text("app/build.gradle.kts")
 
-        assertTrue(version.contains("versionCode = 9"))
-        assertTrue(version.contains("1.4.0 (based on VRKA"))
+        assertTrue(version.contains("versionCode = 10"))
+        assertTrue(version.contains("1.4.1 (based on VRKA"))
         assertTrue(version.contains("upstreamVrkaVersion = \"5.3.0\""))
         assertTrue(readme.contains("1.4.0"))
         assertTrue(readme.contains("VRKA Android 5.3.0") || readme.contains("VRKA 5.3.0"))
