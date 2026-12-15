@@ -23,6 +23,7 @@ import com.mvrk.vrka.VrkaDownloadManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -50,12 +51,20 @@ class StorageDefectRemediationTest {
     private lateinit var scope: CoroutineScope
     private lateinit var stagingRoot: File
 
-    private fun deleteDb(name: String = VrkaDatabase.NAME) {
+    // Isolated from VrkaDatabase.NAME: Robolectric creates VrkaApplication, whose own
+    // download manager asynchronously reconciles the production-named database on
+    // startup and would otherwise race these tests (marking jobs FAILED, deleting
+    // rows, or clearing cleanup tasks mid-assertion).
+    private companion object {
+        const val TEST_DB_NAME = "vrka-storage-defect-remediation-test.db"
+    }
+
+    private fun deleteDb(name: String = TEST_DB_NAME) {
         val base = context.getDatabasePath(name)
         listOf("", "-wal", "-shm").forEach { File(base.absolutePath + it).delete() }
     }
 
-    private fun buildDb(name: String = VrkaDatabase.NAME): VrkaDatabase =
+    private fun buildDb(name: String = TEST_DB_NAME): VrkaDatabase =
         Room.databaseBuilder(context, VrkaDatabase::class.java, name)
             .allowMainThreadQueries()
             .build()
@@ -75,6 +84,7 @@ class StorageDefectRemediationTest {
 
     @After
     fun tearDown() {
+        runCatching { scope.cancel() }
         runCatching { database.close() }
         deleteDb()
         testDir.deleteRecursively()
@@ -523,7 +533,7 @@ class StorageDefectRemediationTest {
         )
         database.close()
 
-        val runtime = StorageRuntime(context, scope)
+        val runtime = StorageRuntime(context, scope, TEST_DB_NAME)
         try {
             runtime.start()
             val status = runtime.awaitReady()
@@ -549,7 +559,7 @@ class StorageDefectRemediationTest {
               "request":{"url":"https://example.com/runtime-legacy"},"outputs":[]}]}""".trimIndent(),
         )
         database.close()
-        val runtime = StorageRuntime(context, scope)
+        val runtime = StorageRuntime(context, scope, TEST_DB_NAME)
         try {
             runtime.start()
             val status = runtime.awaitReady()
@@ -706,7 +716,7 @@ class StorageDefectRemediationTest {
             files[1].writeText("""{"schemaVersion":1,"entries":[${rows.joinToString(",")}] }""")
             database.close()
 
-            firstRuntime = StorageRuntime(context, scope).also { it.start() }
+            firstRuntime = StorageRuntime(context, scope, TEST_DB_NAME).also { it.start() }
             val migrated = firstRuntime!!.awaitReady()
             assertEquals(StorageReadiness.READY, migrated.readiness)
             assertEquals(2, migrated.migration?.importedTransactions)

@@ -86,12 +86,20 @@ class StorageInvariantsAndFaultInjectionTest {
     private lateinit var publisher: OutputPublisher
     private lateinit var manager: VrkaDownloadManager
 
-    private fun deleteDb(name: String = VrkaDatabase.NAME) {
+    // Isolated from VrkaDatabase.NAME: Robolectric creates VrkaApplication, whose own
+    // download manager asynchronously reconciles the production-named database on
+    // startup and would otherwise race these tests (marking jobs FAILED, deleting
+    // rows, or clearing cleanup tasks mid-assertion).
+    private companion object {
+        const val TEST_DB_NAME = "vrka-storage-invariants-test.db"
+    }
+
+    private fun deleteDb(name: String = TEST_DB_NAME) {
         val base = context.getDatabasePath(name)
         listOf("", "-wal", "-shm").forEach { File(base.absolutePath + it).delete() }
     }
 
-    private fun buildDb(name: String = VrkaDatabase.NAME): VrkaDatabase =
+    private fun buildDb(name: String = TEST_DB_NAME): VrkaDatabase =
         Room.databaseBuilder(context, VrkaDatabase::class.java, name)
             .allowMainThreadQueries()
             .build()

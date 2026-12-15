@@ -65,8 +65,8 @@ abstract class VrkaDatabase : RoomDatabase() {
             }
         }
 
-        fun build(context: Context): VrkaDatabase =
-            Room.databaseBuilder(context, VrkaDatabase::class.java, NAME)
+        fun build(context: Context, name: String = NAME): VrkaDatabase =
+            Room.databaseBuilder(context, VrkaDatabase::class.java, name)
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .addCallback(object : Callback() {

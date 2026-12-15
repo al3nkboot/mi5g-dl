@@ -38,12 +38,13 @@ internal data class StorageStatus(
 internal class StorageRuntime(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val databaseName: String = VrkaDatabase.NAME,
 ) {
     private val _status = MutableStateFlow(StorageStatus(StorageReadiness.INITIALIZING))
     val status: StateFlow<StorageStatus> = _status.asStateFlow()
 
     private val ready = CompletableDeferred<StorageStatus>()
-    private var database: VrkaDatabase = VrkaDatabase.build(context)
+    private var database: VrkaDatabase = VrkaDatabase.build(context, databaseName)
     val repository: RoomStorageRepository = RoomStorageRepository(database)
     private var started = false
 
@@ -76,7 +77,7 @@ internal class StorageRuntime(
             val cacheReport = repository.loadCache()
             // Reopen the same database file with a fresh Room instance to prove that the
             // migrated data is durable and readable outside the importer's connection.
-            val verifyDb = VrkaDatabase.build(context)
+            val verifyDb = VrkaDatabase.build(context, databaseName)
             var verifyDamaged = 0
             try {
                 withContext(Dispatchers.IO) {
