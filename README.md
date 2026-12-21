@@ -5,6 +5,7 @@
   <p><strong>Based on <a href="https://github.com/MaverickRox/VRKA-Android">VRKA by MVRK (MaverickRox)</a>, GPL-3.0.</strong></p>
   <p>
     <a href="https://github.com/al3nkboot/mi5g-dl/releases/latest"><img src="https://img.shields.io/github/v/release/al3nkboot/mi5g-dl?label=Release&color=7C4DFF" alt="Latest Release" /></a>
+    <a href="https://github.com/al3nkboot/mi5g-dl/releases"><img src="https://img.shields.io/github/downloads/al3nkboot/mi5g-dl/total?label=downloads&color=blue" alt="Downloads" /></a>
     <a href="https://paypal.me/Midroid5G"><img src="https://img.shields.io/badge/PayPal-Midroid5G-00457C?logo=paypal&logoColor=white" alt="PayPal Support" /></a>
     <a href="https://x.com/midroid5G"><img src="https://img.shields.io/badge/X-%40midroid5G-000000?logo=x&logoColor=white" alt="X @midroid5G" /></a>
   </p>
@@ -101,3 +102,21 @@ GNU General Public License v3.0 — see [LICENSE](LICENSE). Mi5G Dl remains GPL-
 Third-party components keep their own licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 (GeckoView MPL-2.0, uBlock Origin GPL-3.0, yt-dlp Unlicense, youtubedl-android Apache-2.0,
 FFmpeg LGPL-2.1+, Space Mono OFL-1.1, Kyant0/backdrop Apache-2.0 vendored sources).
+
+## لقطات الشاشة | Screenshots
+
+| التنزيل | قائمة التشغيل | قائمة الانتظار | الإعدادات |
+| --- | --- | --- | --- |
+| ![شاشة التنزيل](docs/screenshots/01-download-screen.jpg) | ![اختيار قائمة التشغيل](docs/screenshots/02-playlist-selection.jpg) | ![قائمة انتظار التنزيل](docs/screenshots/06-download-queue.jpg) | ![الإعدادات](docs/screenshots/09-settings.jpg) |
+
+<div dir="rtl">
+
+## المساهمة والمجتمع
+
+البلاغات والاقتراحات مرحب بها في [قضايا المستودع](https://github.com/al3nkboot/mi5g-dl/issues)، وانظر [دليل المساهمة](CONTRIBUTING.md) و[مدونة السلوك](CODE_OF_CONDUCT.md).
+
+</div>
+
+## Contributing & community
+
+Bug reports and suggestions are welcome in the [issue tracker](https://github.com/al3nkboot/mi5g-dl/issues); see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
