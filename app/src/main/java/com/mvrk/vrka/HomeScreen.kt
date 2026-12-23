@@ -71,6 +71,8 @@ internal fun HomeScreen(
     repository: SettingsRepository,
     runtime: RuntimeStatus,
     modifier: Modifier = Modifier,
+    prefillUrl: String? = null,
+    onPrefillConsumed: () -> Unit = {},
     onEnqueue: (DownloadRequest, SizeEstimate?) -> Unit,
     onEstimateSize: suspend (DownloadRequest, Boolean) -> SizeEstimate,
     onLoadMetadata: suspend (DownloadRequest) -> MetadataSnapshot? = { null },
@@ -79,6 +81,12 @@ internal fun HomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf("") }
+
+    LaunchedEffect(prefillUrl) {
+        val incoming = prefillUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        url = incoming
+        onPrefillConsumed()
+    }
 
     var mode by remember { mutableStateOf(settings.defaultMode) }
     var quality by remember { mutableStateOf(settings.defaultQuality) }

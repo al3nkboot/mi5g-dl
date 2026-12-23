@@ -3,12 +3,15 @@ package com.mvrk.vrka.storage
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import androidx.room.withTransaction
+import com.mvrk.vrka.DownloadDayEntry
 import com.mvrk.vrka.DownloadJob
 import com.mvrk.vrka.JobState
 import com.mvrk.vrka.JobStoreLoadResult
 import com.mvrk.vrka.JobStoreLoadState
 import com.mvrk.vrka.JobStoreSaveResult
 import com.mvrk.vrka.SizeEstimateKind
+import com.mvrk.vrka.WeeklyStats
+import com.mvrk.vrka.WeeklyStatsPolicy
 import com.mvrk.vrka.subtitle.SubtitleStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,6 +92,17 @@ internal class RoomStorageRepository(
 
     suspend fun activeCount(): Int = withContext(Dispatchers.IO) { database.jobDao().activeCount() }
     suspend fun terminalCount(): Int = withContext(Dispatchers.IO) { database.jobDao().terminalCount() }
+
+    suspend fun weeklyDownloadStats(nowMillis: Long = clock()): WeeklyStats =
+        withContext(Dispatchers.IO) {
+            val since = WeeklyStatsPolicy.windowStartMillis(nowMillis)
+            WeeklyStatsPolicy.summarize(
+                entries = database.jobDao().completedSince(since).map {
+                    DownloadDayEntry(it.terminalAt, it.actualFinalFileBytes)
+                },
+                nowMillis = nowMillis,
+            )
+        }
     suspend fun terminalJobIds(): List<String> = withContext(Dispatchers.IO) { database.jobDao().terminalIds() }
 
     fun historyPagingSource(): PagingSource<Int, DownloadJob> =

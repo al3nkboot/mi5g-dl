@@ -68,8 +68,8 @@ extensions.configure<ApplicationExtension> {
         targetSdk {
             version = release(36)
         }
-        versionCode = 10
-        versionName = "1.4.1 (based on VRKA $upstreamVrkaVersion)"
+        versionCode = 11
+        versionName = "1.5.0 (based on VRKA $upstreamVrkaVersion)"
         buildConfigField("String", "GECKOVIEW_VERSION", "\"$geckoViewVersion\"")
         buildConfigField("String", "FFMPEG_VERSION", "\"$ffmpegVersion\"")
         buildConfigField("String", "UPSTREAM_VRKA_VERSION", "\"$upstreamVrkaVersion\"")

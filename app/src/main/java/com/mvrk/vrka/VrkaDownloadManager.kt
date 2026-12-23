@@ -208,6 +208,14 @@ class VrkaDownloadManager internal constructor(
     internal suspend fun terminalJobCount(): Int =
         repository?.terminalCount() ?: _jobs.value.count { it.state.isTerminal }
 
+    internal suspend fun weeklyDownloadStats(nowMillis: Long = System.currentTimeMillis()): WeeklyStats =
+        repository?.weeklyDownloadStats(nowMillis) ?: WeeklyStatsPolicy.summarize(
+            entries = _jobs.value
+                .filter { it.state == JobState.DONE }
+                .map { DownloadDayEntry(it.updatedAt, it.actualFinalFileBytes) },
+            nowMillis = nowMillis,
+        )
+
     private suspend fun refreshCacheFromRepository() {
         val repo = repository ?: return
         repo.loadCache()
@@ -3565,6 +3573,7 @@ class VrkaDownloadManager internal constructor(
             destinationTreeUri = freshJob.request.destinationTreeUri,
             jobId = freshJob.id,
             attemptNumber = freshJob.attempt,
+            sourceUrl = freshJob.request.url,
             shouldContinue = { !isCancelled(freshJob.id) },
             onProgress = { copiedBytes, reportedTotal ->
                 val effectiveTotal = reportedTotal.takeIf { it > 0L } ?: totalPublishBytes

@@ -21,6 +21,16 @@
 
 محمّل وسائط لأندرويد، مبني على مشروع VRKA برخصة GPL-3.0. الواجهة تدعم العربية واتجاه اليمين إلى اليسار. التحديثات من GitHub فقط، ومجلّد التنزيل الافتراضي هو «التنزيلات / Mi5G Dl».
 
+## تحميل الإصدار 1.5.0
+
+حمّل الإصدار الحالي 1.5.0 من [صفحة الإصدار](https://github.com/al3nkboot/mi5g-dl/releases/tag/v1.5.0).
+
+## الجديد في 1.5.0
+
+- مجلدات فرعية تلقائية داخل مجلد التنزيلات الافتراضي حسب موقع التنزيل.
+- إحصاءات تنزيل آخر سبعة أيام.
+- تنبيه عند نسخ رابط في الحافظة يعرض تنزيله دون تنزيل تلقائي.
+
 </div>
 
 ## Attribution
@@ -46,6 +56,7 @@ This is a **modified version** of VRKA Android, changed by @midroid5G. See
 - 1.3.0 (versionCode 7) merges upstream VRKA Android 5.1.5: Room/SQLite queue and history with crash-safe publishing, full Arabic (and 13 other languages) plus RTL, GeckoView 159, playlist child jobs, share sheet, and pre-download size estimates.
 - 1.3.1 (versionCode 8) restores the Mi5G Dl home-screen wordmark and remaining user-visible branding after the 5.1.5 merge.
 - 1.4.0 (versionCode 9) merges upstream VRKA Android 5.3.0, keeping Mi5G Dl identity, Arabic/RTL, playlist, share, sync and YouTube sign-in features.
+- 1.5.0 (versionCode 11) adds automatic per-site subfolders in the default download folder, last-7-days download statistics, and a clipboard-link prompt that never downloads automatically.
 
 ### Releases / self-update convention
 

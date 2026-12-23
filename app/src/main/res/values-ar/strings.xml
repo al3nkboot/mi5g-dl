@@ -719,4 +719,16 @@
     <string name="mi5g_download">تنزيل</string>
     <string name="mi5g_share_saved_hint">يُحفظ في التنزيلات/Mi5G Dl (أو مجلدك المختار). يمكنك تخطي هذه النافذة من الإعدادات.</string>
     <string name="mi5g_trim">قص</string>
+    <string name="auto_subfolder_title">تجميع التنزيلات حسب الموقع</string>
+    <string name="auto_subfolder_summary">حفظ كل تنزيل في مجلد فرعي باسم الموقع</string>
+    <string name="auto_subfolder_enabled">تُحفظ التنزيلات في مجلد فرعي باسم مضيف الموقع.</string>
+    <string name="auto_subfolder_disabled">تُحفظ كل التنزيلات مباشرةً في مجلد Mi5G Dl.</string>
+    <string name="weekly_stats_entry">إحصاءات الأسبوع</string>
+    <string name="weekly_stats_title">آخر 7 أيام</string>
+    <string name="weekly_stats_downloads">التنزيلات</string>
+    <string name="weekly_stats_size">الحجم</string>
+    <string name="weekly_stats_total">إجمالي 7 أيام</string>
+    <string name="clipboard_url_prompt">تم نسخ الرابط — هل تريد إضافته إلى التنزيلات؟</string>
+    <string name="clipboard_url_add">إضافة</string>
+    <string name="clipboard_url_dismiss">تجاهل</string>
 </resources>

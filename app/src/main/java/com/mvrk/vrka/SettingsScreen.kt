@@ -597,6 +597,7 @@ private fun SettingsCategorySubPage(
                 key = "downloads_defaults_group",
                 settingIds = setOf(
                     SettingsRegistry.ID_SIZE_CONFIRMATION,
+                    SettingsRegistry.ID_AUTO_SUBFOLDER,
                     SettingsRegistry.ID_DEFAULT_EMBED_THUMBNAIL,
                     SettingsRegistry.ID_H264_COMPATIBILITY,
                 ),

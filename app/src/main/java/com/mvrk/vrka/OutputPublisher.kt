@@ -689,7 +689,13 @@ internal class OutputPublisher(
         requestedName: String = file.name,
         destinationTreeUri: String? = null,
         jobId: String = "",
-    ): PublishedOutput = publishAll(listOf(file to requestedName), destinationTreeUri, jobId = jobId).single()
+        sourceUrl: String? = null,
+    ): PublishedOutput = publishAll(
+        listOf(file to requestedName),
+        destinationTreeUri,
+        jobId = jobId,
+        sourceUrl = sourceUrl,
+    ).single()
 
     /**
      * Publishes a batch while querying a SAF destination folder only once. The previous
@@ -704,6 +710,7 @@ internal class OutputPublisher(
         shouldContinue: () -> Boolean = { true },
         onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         onPublished: (index: Int, total: Int) -> Unit = { _, _ -> },
+        sourceUrl: String? = null,
     ): List<PublishedOutput> = synchronized(publishLock) {
         if (files.isEmpty()) return@synchronized emptyList()
         files.forEach { (file, _) -> require(file.isFile) { "Completed output is missing." } }
@@ -712,6 +719,11 @@ internal class OutputPublisher(
         require(
             destination != null || !DestinationPolicy.requiresSafDestination(sdkInt),
         ) { runCatching { context.getString(R.string.error_destination_required) }.getOrNull() ?: "A destination folder is required." }
+        val downloadsRelativePath = DestinationPolicy.mediaStoreRelativePath(
+            basePath = Environment.DIRECTORY_DOWNLOADS + "/Mi5G Dl",
+            url = sourceUrl,
+            autoSubfolder = settingsRepository.settings.value.autoSubfolderByHost,
+        )
 
         val requiredBytes = files.sumOf { (file, _) -> file.length().coerceAtLeast(0L) }
         val requiredWithMargin = requiredBytes + (requiredBytes / 20L)
@@ -769,13 +781,14 @@ internal class OutputPublisher(
             jobId = effectiveJobId,
             attemptNumber = attemptNumber,
             batchId = effectiveBatchId,
+            downloadsRelativePath = downloadsRelativePath,
         )
         activeJournal.recordBatchIntents(batchEntries)
 
         return if (destination != null) {
             publishToTreeBatch(files, Uri.parse(destination), capabilities, batchEntries, shouldContinue, onProgress, onPublished)
         } else {
-            publishToDownloadsBatch(files, batchEntries, shouldContinue, onProgress, onPublished)
+            publishToDownloadsBatch(files, batchEntries, shouldContinue, onProgress, onPublished, downloadsRelativePath)
         }
         // Staging files are intentionally not deleted here. They remain the durable recovery
         // source until the manager confirms the terminal JobStore commit and journal
@@ -789,13 +802,14 @@ internal class OutputPublisher(
         jobId: String,
         attemptNumber: Int,
         batchId: String,
+        downloadsRelativePath: String,
     ): List<PublicationEntry> {
         val existingNamesSet = if (destinationTreeUri != null) {
             existingNames(Uri.parse(destinationTreeUri))
         } else {
             ops.existingMediaStoreNames(
                 collection = targetMediaStoreCollection(),
-                relativePath = Environment.DIRECTORY_DOWNLOADS + "/Mi5G Dl",
+                relativePath = downloadsRelativePath,
             ).toMutableSet()
         }
         val providerType = if (destinationTreeUri != null) {
@@ -1529,6 +1543,7 @@ internal class OutputPublisher(
         copiedBeforeFile: Long,
         progressTracker: ThrottledCopyProgress,
         shouldContinue: () -> Boolean,
+        downloadsRelativePath: String,
     ): PublishedOutput {
         val mime = mimeType(entry.intendedFilename)
         val collection = targetMediaStoreCollection()
@@ -1538,7 +1553,7 @@ internal class OutputPublisher(
             if (sdkInt >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.MediaColumns.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS + "/Mi5G Dl",
+                    downloadsRelativePath,
                 )
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
@@ -1612,6 +1627,7 @@ internal class OutputPublisher(
         shouldContinue: () -> Boolean,
         onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
         onPublished: (index: Int, total: Int) -> Unit,
+        downloadsRelativePath: String,
     ): List<PublishedOutput> {
         val created = mutableListOf<Pair<Uri, String>>()
         val currentTransactions = mutableListOf<String>()
@@ -1631,6 +1647,7 @@ internal class OutputPublisher(
                     copiedBeforeFile = copiedBeforeFile,
                     progressTracker = progressTracker,
                     shouldContinue = shouldContinue,
+                    downloadsRelativePath = downloadsRelativePath,
                 )
                 copiedBeforeFile += result.bytes
                 progressTracker.maybeReport(copiedBeforeFile, force = index == files.lastIndex)

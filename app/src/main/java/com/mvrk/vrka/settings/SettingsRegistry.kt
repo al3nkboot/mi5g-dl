@@ -126,6 +126,7 @@ internal object SettingsRegistry {
     const val ID_LIVE_ALERT_OS_SETTINGS = "live_alert_os_settings"
 
     const val ID_SIZE_CONFIRMATION = "size_confirmation"
+    const val ID_AUTO_SUBFOLDER = "auto_subfolder"
     const val ID_DEFAULT_EMBED_THUMBNAIL = "default_embed_thumbnail"
     const val ID_H264_COMPATIBILITY = "h264_compatibility"
 
@@ -213,13 +214,20 @@ internal object SettingsRegistry {
             keywords = listOf("permission", "notification", "system settings", "live alerts", "allowed", "blocked"),
         ),
 
-        // Downloads (3)
+        // Downloads (4)
         SettingDescriptor(
             id = ID_SIZE_CONFIRMATION,
             category = SettingsCategoryId.DOWNLOADS,
             titleRes = R.string.pref_size_confirmation,
             summaryRes = R.string.desc_size_confirmation_enabled,
             keywords = listOf("size", "estimate", "preflight", "megabytes", "confirm"),
+        ),
+        SettingDescriptor(
+            id = ID_AUTO_SUBFOLDER,
+            category = SettingsCategoryId.DOWNLOADS,
+            titleRes = R.string.auto_subfolder_title,
+            summaryRes = R.string.auto_subfolder_summary,
+            keywords = listOf("subfolder", "folder", "site", "host", "organize", "group"),
         ),
         SettingDescriptor(
             id = ID_DEFAULT_EMBED_THUMBNAIL,
