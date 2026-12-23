@@ -4,8 +4,8 @@
 
 | Version | Supported | Notes |
 | :--- | :--- | :--- |
-| 1.4.x (based on VRKA 5.3.0) | :white_check_mark: | Current Mi5G Dl line |
-| 1.3.x and older | :x: | Upgrade to 1.4.0; queue/history are imported into Room on first launch |
+| 1.5.x (based on VRKA 5.3.0) | :white_check_mark: | Current Mi5G Dl line |
+| 1.3.x and older | :x: | Upgrade to 1.5.0; queue/history are imported into Room on first launch |
 
 ## Reporting a Vulnerability
 
