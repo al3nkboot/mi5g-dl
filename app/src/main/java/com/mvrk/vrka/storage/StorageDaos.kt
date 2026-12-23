@@ -1,6 +1,7 @@
 package com.mvrk.vrka.storage
 
 import androidx.paging.PagingSource
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -8,6 +9,11 @@ import androidx.room.Query
 import androidx.room.Upsert
 
 private const val TERMINAL_STATES = "('DONE','FAILED','CANCELLED')"
+
+data class TerminalJobStamp(
+    @ColumnInfo(name = "terminal_at") val terminalAt: Long,
+    @ColumnInfo(name = "actual_final_file_bytes") val actualFinalFileBytes: Long?,
+)
 
 @Dao
 interface JobDao {
@@ -22,6 +28,12 @@ interface JobDao {
 
     @Query("SELECT * FROM jobs WHERE state IN $TERMINAL_STATES ORDER BY updated_at DESC LIMIT :limit OFFSET :offset")
     fun historyPage(limit: Int, offset: Int): List<JobEntity>
+
+    @Query(
+        "SELECT COALESCE(terminal_at, updated_at) AS terminal_at, actual_final_file_bytes " +
+            "FROM jobs WHERE state = 'DONE' AND COALESCE(terminal_at, updated_at) >= :since",
+    )
+    fun completedSince(since: Long): List<TerminalJobStamp>
 
     @Query("SELECT * FROM jobs WHERE state IN $TERMINAL_STATES ORDER BY updated_at DESC")
     fun historyPagingSource(): PagingSource<Int, JobEntity>

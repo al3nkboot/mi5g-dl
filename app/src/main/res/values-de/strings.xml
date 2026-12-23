@@ -715,4 +715,16 @@ Möchten Sie parallele Downloads wirklich aktivieren?</string>
     <string name="mi5g_download">Download</string>
     <string name="mi5g_share_saved_hint">Saved to Download/Mi5G Dl (or your chosen folder). You can skip this sheet in Settings.</string>
     <string name="mi5g_trim">Trim</string>
+    <string name="auto_subfolder_title">Group downloads by site</string>
+    <string name="auto_subfolder_summary">Save each download in a subfolder named after the site</string>
+    <string name="auto_subfolder_enabled">Downloads are saved in a subfolder named after the site host.</string>
+    <string name="auto_subfolder_disabled">All downloads are saved directly in the Mi5G Dl folder.</string>
+    <string name="weekly_stats_entry">Weekly stats</string>
+    <string name="weekly_stats_title">Last 7 days</string>
+    <string name="weekly_stats_downloads">Downloads</string>
+    <string name="weekly_stats_size">Size</string>
+    <string name="weekly_stats_total">7-day total</string>
+    <string name="clipboard_url_prompt">Link copied — add to downloads?</string>
+    <string name="clipboard_url_add">Add</string>
+    <string name="clipboard_url_dismiss">Dismiss</string>
 </resources>

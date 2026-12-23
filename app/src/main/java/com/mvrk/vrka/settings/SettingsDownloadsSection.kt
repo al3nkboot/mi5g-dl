@@ -50,6 +50,21 @@ internal fun SettingsDownloadsSection(
         }
         row {
             SettingsToggleRow(
+                title = stringResource(R.string.auto_subfolder_title),
+                summary = if (settings.autoSubfolderByHost) {
+                    stringResource(R.string.auto_subfolder_enabled)
+                } else {
+                    stringResource(R.string.auto_subfolder_disabled)
+                },
+                checked = settings.autoSubfolderByHost,
+                highlighted = highlightedSettingId == SettingsRegistry.ID_AUTO_SUBFOLDER,
+                onCheckedChange = { enabled ->
+                    scope.launch { repository.setAutoSubfolderByHost(enabled) }
+                },
+            )
+        }
+        row {
+            SettingsToggleRow(
                 title = stringResource(R.string.pref_default_embed_thumbnail),
                 summary = if (settings.defaultEmbedThumbnail) {
                     stringResource(R.string.desc_default_embed_thumbnail_enabled)

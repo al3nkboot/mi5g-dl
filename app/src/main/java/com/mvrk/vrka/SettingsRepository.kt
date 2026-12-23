@@ -52,6 +52,7 @@ data class AppSettings(
     val selectedCustomCommandTemplateId: String = "vrka-safe-starter",
     val customRuntimesEnabled: Boolean = false,
     val showDownloadSizeConfirmation: Boolean = true,
+    val autoSubfolderByHost: Boolean = true,
     val shareSheetPreferences: ShareSheetPreferences? = null,
     val shareSkipSheet: Boolean = false,
     val trimPreciseDefault: Boolean = false,
@@ -101,6 +102,7 @@ open class SettingsRepository internal constructor(
         val selectedCustomCommandTemplateId = stringPreferencesKey("selected_custom_command_template_id")
         val customRuntimesEnabled = booleanPreferencesKey("custom_runtimes_enabled")
         val showDownloadSizeConfirmation = booleanPreferencesKey("show_download_size_confirmation")
+        val autoSubfolderByHost = booleanPreferencesKey("auto_subfolder_by_host")
         val shareSheetPreferences = stringPreferencesKey("share_sheet_preferences")
         val shareSkipSheet = booleanPreferencesKey("share_skip_sheet")
         val trimPreciseDefault = booleanPreferencesKey("trim_precise_default")
@@ -224,6 +226,9 @@ open class SettingsRepository internal constructor(
 
     suspend fun setShowDownloadSizeConfirmation(value: Boolean) =
         update(Keys.showDownloadSizeConfirmation, value)
+
+    suspend fun setAutoSubfolderByHost(value: Boolean) =
+        update(Keys.autoSubfolderByHost, value)
 
     suspend fun setShareSheetPreferences(value: ShareSheetPreferences) =
         update(Keys.shareSheetPreferences, SharePreferencesCodec.encode(value))
@@ -417,6 +422,7 @@ open class SettingsRepository internal constructor(
             customRuntimesEnabled = preferences[Keys.customRuntimesEnabled] ?: false,
             showDownloadSizeConfirmation =
                 SizeConfirmationPreference.resolve(preferences[Keys.showDownloadSizeConfirmation]),
+            autoSubfolderByHost = preferences[Keys.autoSubfolderByHost] ?: true,
             shareSheetPreferences =
                 SharePreferencesCodec.decode(preferences[Keys.shareSheetPreferences]),
             shareSkipSheet = preferences[Keys.shareSkipSheet] ?: false,

@@ -4,6 +4,7 @@ import androidx.compose.ui.res.stringResource
 import java.util.UUID
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -34,13 +35,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -76,6 +82,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VrkaRoot(
     manager: VrkaDownloadManager,
@@ -122,6 +129,22 @@ fun VrkaRoot(
     val destination = destinations[pagerState.currentPage]
     var pendingDownload by remember { mutableStateOf<PendingDownload?>(null) }
     var pendingAppUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var weeklyStatsVisible by rememberSaveable { mutableStateOf(false) }
+    var clipboardPrefillUrl by remember { mutableStateOf<String?>(null) }
+    var clipboardPromptUrl by remember { mutableStateOf<String?>(null) }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val clipboardManager = remember(context) {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    }
+    LaunchedEffect(windowFocused) {
+        if (!windowFocused) return@LaunchedEffect
+        val text = runCatching {
+            val clip = clipboardManager?.primaryClip
+            if (clip != null && clip.itemCount > 0) clip.getItemAt(0)?.text?.toString() else null
+        }.getOrNull()
+        val url = ClipboardUrlPolicy.extract(text) ?: return@LaunchedEffect
+        if (ClipboardPromptSession.markPrompted(url)) clipboardPromptUrl = url
+    }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(storageStatus) {
         when (storageStatus.readiness.name) {
@@ -407,6 +430,8 @@ fun VrkaRoot(
                                     settings = settings,
                                     repository = manager.settingsRepository,
                                     runtime = runtime,
+                                    prefillUrl = clipboardPrefillUrl,
+                                    onPrefillConsumed = { clipboardPrefillUrl = null },
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .statusBarsPadding(),
@@ -441,6 +466,15 @@ fun VrkaRoot(
                                 )
                             }
                             VrkaDestination.HISTORY -> {
+                                if (weeklyStatsVisible) {
+                                    WeeklyStatsScreen(
+                                        loadStats = { manager.weeklyDownloadStats() },
+                                        onBack = { weeklyStatsVisible = false },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .statusBarsPadding(),
+                                    )
+                                } else {
                                 JobsScreen(
                                     jobs = if (pagedHistory == null) historyJobs else emptyList(),
                                     emptyMessage = stringResource(R.string.history_empty_message),
@@ -504,7 +538,9 @@ fun VrkaRoot(
                                         }
                                     },
                                     onClear = manager::clearFinished,
+                                    onOpenWeeklyStats = { weeklyStatsVisible = true },
                                 )
+                                }
                             }
                             VrkaDestination.SETTINGS -> {
                                 SettingsScreen(
@@ -636,6 +672,50 @@ fun VrkaRoot(
                             manager.componentUpdateManager.dismissStartupDialog(snooze = true)
                         },
                     )
+                }
+
+                val promptUrl = clipboardPromptUrl
+                if (promptUrl != null) {
+                    ModalBottomSheet(
+                        onDismissRequest = { clipboardPromptUrl = null },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.clipboard_url_prompt),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = VrkaTokens.TextPrimary,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 18.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(onClick = { clipboardPromptUrl = null }) {
+                                    Text(stringResource(R.string.clipboard_url_dismiss))
+                                }
+                                Button(
+                                    onClick = {
+                                        clipboardPrefillUrl = promptUrl
+                                        clipboardPromptUrl = null
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(
+                                                destinations.indexOf(VrkaDestination.DOWNLOAD),
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.padding(start = 10.dp),
+                                ) {
+                                    Text(stringResource(R.string.clipboard_url_add))
+                                }
+                            }
+                        }
+                    }
                 }
 
             }
