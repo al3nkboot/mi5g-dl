@@ -6,6 +6,9 @@
   <p>
     <a href="https://github.com/al3nkboot/mi5g-dl/releases/latest"><img src="https://img.shields.io/github/v/release/al3nkboot/mi5g-dl?label=Release&color=7C4DFF" alt="Latest Release" /></a>
     <a href="https://github.com/al3nkboot/mi5g-dl/releases"><img src="https://img.shields.io/github/downloads/al3nkboot/mi5g-dl/total?label=downloads&color=blue" alt="Downloads" /></a>
+    <a href="#"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" /></a>
+    <a href="#"><img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-green.svg" alt="License GPL-3.0" /></a>
     <a href="https://paypal.me/Midroid5G"><img src="https://img.shields.io/badge/PayPal-Midroid5G-00457C?logo=paypal&logoColor=white" alt="PayPal Support" /></a>
     <a href="https://x.com/midroid5G"><img src="https://img.shields.io/badge/X-%40midroid5G-000000?logo=x&logoColor=white" alt="X @midroid5G" /></a>
   </p>
